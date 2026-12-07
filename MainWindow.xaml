@@ -1,0 +1,509 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AutoPkg Win Wizard" Width="1250" Height="880" MinWidth="900" MinHeight="600"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="Margin" Value="2"/>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Margin" Value="2"/>
+      <Setter Property="Padding" Value="2"/>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Margin" Value="2"/>
+      <Setter Property="Padding" Value="2"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Margin" Value="2,4"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="GroupBox">
+      <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="Padding" Value="6"/>
+    </Style>
+    <Style TargetType="DataGrid">
+      <Setter Property="AutoGenerateColumns" Value="False"/>
+      <Setter Property="CanUserAddRows" Value="False"/>
+      <Setter Property="HeadersVisibility" Value="Column"/>
+      <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+      <Setter Property="HorizontalGridLinesBrush" Value="#E6E6E6"/>
+      <Setter Property="RowHeight" Value="24"/>
+      <Setter Property="SelectionMode" Value="Extended"/>
+    </Style>
+  </Window.Resources>
+
+  <DockPanel>
+    <StatusBar DockPanel.Dock="Bottom">
+      <StatusBarItem><TextBlock Name="txtStatus" Text="Bereit"/></StatusBarItem>
+      <StatusBarItem HorizontalAlignment="Right"><TextBlock Name="txtConfigInfo" Foreground="Gray"/></StatusBarItem>
+    </StatusBar>
+
+    <Grid Margin="8">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="*" MinHeight="250"/>
+        <RowDefinition Height="5"/>
+        <RowDefinition Height="230" MinHeight="80"/>
+      </Grid.RowDefinitions>
+
+      <TabControl Name="tabs" Grid.Row="0">
+
+        <!-- ============================================================ Overview -->
+        <TabItem Header="Übersicht">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="8">
+              <GroupBox Header="AutoPkg for Windows">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="170"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                  </Grid.RowDefinitions>
+                  <TextBlock Grid.Row="4" Text="Sprache / Language:" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal">
+                    <ComboBox Name="cmbLanguage" Width="160" Margin="2"/>
+                    <TextBlock Text="(wirkt nach Neustart)" Foreground="Gray" VerticalAlignment="Center" Margin="6,0"/>
+                  </StackPanel>
+                  <TextBlock Grid.Row="0" Text="Python:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="0" Grid.Column="1" Name="txtPython" ToolTip="py.exe oder python.exe"/>
+                  <Button Grid.Row="0" Grid.Column="2" Name="btnBrowsePython" Content="…"/>
+                  <TextBlock Grid.Row="1" Text="autopkg.py:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="1" Grid.Column="1" Name="txtAutoPkgScript"/>
+                  <Button Grid.Row="1" Grid.Column="2" Name="btnBrowseScript" Content="…"/>
+
+                  <TextBlock Grid.Row="2" Text="config.json:" VerticalAlignment="Center"/>
+                  <Grid Grid.Row="2" Grid.Column="1">
+                    <TextBox Name="txtConfigPath" ToolTip="Leer = automatisch (%APPDATA%\AutoPkg\config.json)"/>
+                    <!-- grey default path while the field is empty -->
+                    <TextBlock Name="txtConfigPathDefault" IsHitTestVisible="False" Foreground="Gray" Margin="7,0,0,0" VerticalAlignment="Center">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Text, ElementName=txtConfigPath}" Value="">
+                              <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </Grid>
+                  <Button Grid.Row="2" Grid.Column="2" Name="btnBrowseConfig" Content="…"/>
+
+                  <TextBlock Grid.Row="3" Text="Recipe Editor:" VerticalAlignment="Center"/>
+                  <Grid Grid.Row="3" Grid.Column="1">
+                    <TextBox Name="txtRecipeEditor" ToolTip="AutoPkgRecipeEditor.ps1 oder Start.cmd – leer = automatisch (Ordner AutoPkgRecipeEditor neben dieser App)"/>
+                    <!-- grey: path found automatically -->
+                    <TextBlock Name="txtRecipeEditorDefault" IsHitTestVisible="False" Foreground="Gray" Margin="7,0,0,0" VerticalAlignment="Center">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Text, ElementName=txtRecipeEditor}" Value="">
+                              <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </Grid>
+                  <Button Grid.Row="3" Grid.Column="2" Name="btnBrowseRecipeEditor" Content="…"/>
+
+                  <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Name="btnSaveAutoPkg" Content="Speichern"/>
+                    <Button Name="btnCheck" Content="Installation prüfen"/>
+                    <Button Name="btnLinkAutoPkg" Content="AutoPkg for Windows (GitHub)"/>
+                    <Button Name="btnLinkPrereq" Content="PreReq-Installer"/>
+                  </StackPanel>
+                </Grid>
+              </GroupBox>
+
+              <GroupBox Header="Status">
+                <TextBox Name="txtCheck" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" MinHeight="70" BorderThickness="0" Background="Transparent"
+                         Text="Noch nicht geprüft – »Installation prüfen« klicken."/>
+              </GroupBox>
+
+              <GroupBox Header="Letzter Lauf">
+                <StackPanel>
+                  <TextBox Name="txtLastRun" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" MinHeight="50" MaxHeight="220"
+                           VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"/>
+                  <StackPanel Orientation="Horizontal">
+                    <Button Name="btnOpenLastLog" Content="Protokoll öffnen"/>
+                    <Button Name="btnOpenLogDir" Content="Protokoll-Ordner"/>
+                  </StackPanel>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Header="Ordner öffnen">
+                <WrapPanel>
+                  <Button Name="btnDirCache" Content="Cache"/>
+                  <Button Name="btnDirBuild" Content="Build"/>
+                  <Button Name="btnDirOverrides" Content="Overrides"/>
+                  <Button Name="btnDirRepos" Content="Recipe-Repos"/>
+                  <Button Name="btnDirConfig" Content="config.json-Ordner"/>
+                  <Button Name="btnDirData" Content="Wizard-Daten"/>
+                </WrapPanel>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <!-- ============================================================ Setup -->
+        <TabItem Header="Setup" Name="tabSetup">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="8">
+              <GroupBox Header="1. Voraussetzungen und AutoPkg installieren (PreReq-Installer)">
+                <StackPanel>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Lädt das Skript AutoPkg-PreReq-Installer.ps1 von GitHub und startet es in einem eigenen Fenster. Es installiert Python 3.14, Visual Studio Build Tools, Windows SDK (MSI Tools), 7-Zip, Git, NAnt, .NET 3.5, WiX Toolset 3, MSITools (C:\Tools\MSITools), ResourceHacker und zum Schluss AutoPkg for Windows. Benötigt Administratorrechte (UAC), Internet und dauert je nach Verbindung 15–45 Minuten. Nur für AutoPkg 3.x."/>
+                  <WrapPanel>
+                    <Button Name="btnPrereqRun" Content="Herunterladen und ausführen" FontWeight="Bold"/>
+                    <Button Name="btnPrereqView" Content="Skript auf GitHub ansehen"/>
+                    <Button Name="btnPrereqDir" Content="Arbeitsordner öffnen"/>
+                  </WrapPanel>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Header="Status der Komponenten">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+                    <Button Name="btnSetupRefresh" Content="Neu prüfen"/>
+                    <TextBlock Name="txtSetupSummary" VerticalAlignment="Center" Margin="8,0"/>
+                  </StackPanel>
+                  <DataGrid Name="gridSetup" IsReadOnly="True" MaxHeight="330" Margin="0,4,0,0" SelectionMode="Single">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="" Binding="{Binding State}" Width="28"/>
+                      <DataGridTextColumn Header="Komponente" Binding="{Binding Name}" Width="200"/>
+                      <DataGridTextColumn Header="Details" Binding="{Binding Detail}" Width="*"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                </DockPanel>
+              </GroupBox>
+
+              <GroupBox Header="2. Optional: baramundi Management Server (BMS) anbinden">
+                <StackPanel>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Für Rezepte mit dem BMSImporter. Installiert das bConnect-Modul (UAC), schreibt die BMS-Werte in die config.json und legt das bConnect-Kennwort in der Windows-Anmeldeinformationsverwaltung ab. Das Kennwort wird im Konsolenfenster abgefragt, AutoPkg Win Wizard sieht es nicht."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="230"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="BMS-Server (FQDN):" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" Name="txtBmsServer" ToolTip="z. B. bms.domain.tld (ohne https://)"/>
+                    <TextBlock Grid.Row="1" Text="bConnect-Port:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Name="txtBmsPort" Width="80" HorizontalAlignment="Left"/>
+                    <TextBlock Grid.Row="2" Text="bConnect-Benutzer:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="2" Grid.Column="1" Name="txtBmsUser" ToolTip="DOMAIN\benutzer"/>
+                    <TextBlock Grid.Row="3" Text="GUID der Import-OU:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" Name="txtBmsOu" ToolTip="z. B. E38E1FA4-4E18-4208-90D9-175E89ABB14C"/>
+                    <TextBlock Grid.Row="4" Text="Importpfad für Pakete (UNC):" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="4" Grid.Column="1" Name="txtBmsPath" ToolTip="z. B. \\bms-server\dip$\SW-Packs-in\Apl"/>
+                    <TextBlock Grid.Row="5" Text="Gültige OS für x64-Apps:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="5" Grid.Column="1" Name="txtBmsOsX64" ToolTip="durch Komma getrennt"/>
+                    <TextBlock Grid.Row="6" Text="Gültige OS für x86-Apps:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="6" Grid.Column="1" Name="txtBmsOsX86" ToolTip="durch Komma getrennt"/>
+                    <TextBlock Grid.Row="7" Text="Gültige Server-OS:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="7" Grid.Column="1" Name="txtBmsOsSrv" ToolTip="durch Komma getrennt"/>
+                    <StackPanel Grid.Row="8" Grid.Column="1" Orientation="Horizontal">
+                      <CheckBox Name="chkBmsTest" Content="Verbindung danach testen" IsChecked="True"/>
+                      <CheckBox Name="chkBmsSelfSigned" Content="Selbstsigniertes Zertifikat akzeptieren" Margin="16,4,2,4"/>
+                    </StackPanel>
+                    <WrapPanel Grid.Row="9" Grid.Column="1" Margin="0,6,0,0">
+                      <Button Name="btnBmsApply" Content="Einrichten (config.json + Kennwort)" FontWeight="Bold"/>
+                      <Button Name="btnBmsModule" Content="Nur bConnect-Modul installieren"/>
+                      <Button Name="btnBmsReload" Content="Aus config.json neu laden"/>
+                      <Button Name="btnBmsScript" Content="Skript öffnen"/>
+                    </WrapPanel>
+                  </Grid>
+                </StackPanel>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <!-- ============================================================ Repos -->
+        <TabItem Header="Repos">
+          <DockPanel Margin="6">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+              <TextBlock Text="Filter:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+              <CheckBox Name="chkReposInstalledOnly" Content="nur hinzugefügte" DockPanel.Dock="Right" Margin="8,0,0,0"/>
+              <TextBox Name="txtRepoFilter"/>
+            </DockPanel>
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+              <Button Name="btnRepoAddDefaults" Content="Standard-Repos hinzufügen" FontWeight="Bold"
+                      ToolTip="Fügt alle in der Spalte »Standard« markierten Repos auf einmal hinzu"/>
+              <Button Name="btnRepoAdd" Content="Markierte hinzufügen"/>
+              <Button Name="btnRepoRemove" Content="Entfernen"/>
+              <Button Name="btnRepoUpdate" Content="Alle Repos aktualisieren"/>
+              <Button Name="btnRepoRefreshList" Content="Liste von GitHub neu laden"/>
+              <TextBlock Text="  URL:" VerticalAlignment="Center"/>
+              <Button Name="btnRepoAddUrl" Content="Repo per URL hinzufügen" DockPanel.Dock="Right"/>
+              <TextBox Name="txtRepoUrl" ToolTip="z. B. https://github.com/autopkg/NickETH-recipes oder ein Kurzname wie 'NickETH-recipes'"/>
+            </DockPanel>
+            <DataGrid Name="gridRepos" IsReadOnly="True">
+              <DataGrid.Columns>
+                <DataGridCheckBoxColumn Header="Hinzugefügt" Binding="{Binding Installed, Mode=OneWay}" Width="90"/>
+                <DataGridCheckBoxColumn Header="Standard" Binding="{Binding IsDefault, Mode=OneWay}" Width="70"/>
+                <DataGridTextColumn Header="Repo" Binding="{Binding Name}" Width="260"/>
+                <DataGridTextColumn Header="★" Binding="{Binding Stars}" Width="50"/>
+                <DataGridTextColumn Header="Aktualisiert" Binding="{Binding Updated}" Width="90"/>
+                <DataGridTextColumn Header="Beschreibung" Binding="{Binding Description}" Width="*"/>
+              </DataGrid.Columns>
+            </DataGrid>
+          </DockPanel>
+        </TabItem>
+
+        <!-- ============================================================ Recipes -->
+        <TabItem Header="Rezepte">
+          <DockPanel Margin="6">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+              <TextBlock Text="Filter:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+              <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                <TextBlock Text="Typ:" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                <ComboBox Name="cmbRecipeType" Width="110" IsEditable="False"/>
+                <TextBlock Text="Override:" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                <ComboBox Name="cmbOverrideFilter" Width="130" IsEditable="False"/>
+                <CheckBox Name="chkSelectedOnly" Content="nur Run-Liste" Margin="8,0,0,0"/>
+                <CheckBox Name="chkHideOverridden" Content="Eltern mit Override ausblenden" Margin="8,0,0,0"/>
+              </StackPanel>
+              <TextBox Name="txtRecipeFilter" ToolTip="Mehrere Wörter = UND; sucht in Name, Identifier, Repo und Beschreibung"/>
+            </DockPanel>
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+              <TextBlock Name="txtRecipeCount" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="Gray"/>
+              <WrapPanel>
+                <Button Name="btnRecipesReload" Content="Neu einlesen"/>
+                <Button Name="btnMakeOverride" Content="Override erstellen"/>
+                <Button Name="btnRunSelected" Content="Markierte ausführen"/>
+                <Button Name="btnRecipeInfo" Content="Info"/>
+                <Button Name="btnOpenRecipe" Content="Öffnen"/>
+                <Button Name="btnRecipeEditor" Content="Im Recipe Editor öffnen" FontWeight="Bold"/>
+                <Button Name="btnRecipeEditorNew" Content="Neues Rezept …"/>
+                <Button Name="btnUpdateTrust" Content="Trust-Info aktualisieren"/>
+                <Button Name="btnVerifyTrust" Content="Trust prüfen"/>
+              </WrapPanel>
+            </DockPanel>
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="5"/>
+                <RowDefinition Height="170" MinHeight="60"/>
+              </Grid.RowDefinitions>
+              <DataGrid Name="gridRecipes" Grid.Row="0">
+                <DataGrid.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Name="ctxAddToList" Header="Zur Run-Liste hinzufügen"/>
+                    <MenuItem Name="ctxRemoveFromList" Header="Aus Run-Liste entfernen"/>
+                    <Separator/>
+                    <MenuItem Name="ctxRun" Header="Jetzt ausführen"/>
+                    <MenuItem Name="ctxOverride" Header="Override erstellen"/>
+                    <MenuItem Name="ctxInfo" Header="Info anzeigen"/>
+                    <Separator/>
+                    <MenuItem Name="ctxRecipeEditor" Header="Im Recipe Editor öffnen" FontWeight="Bold"/>
+                    <MenuItem Name="ctxOpen" Header="Rezept öffnen"/>
+                    <MenuItem Name="ctxReveal" Header="Im Explorer zeigen"/>
+                    <MenuItem Name="ctxCopyId" Header="Identifier kopieren"/>
+                  </ContextMenu>
+                </DataGrid.ContextMenu>
+                <DataGrid.Columns>
+                  <DataGridTemplateColumn Header="Run" Width="40" SortMemberPath="Selected">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" Margin="0"/>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                  <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="230" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Typ" Binding="{Binding Type}" Width="70" IsReadOnly="True"/>
+                  <DataGridCheckBoxColumn Header="Override" Binding="{Binding IsOverride, Mode=OneWay}" Width="65" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Hat Override" Binding="{Binding OverrideName}" Width="140" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Identifier" Binding="{Binding Identifier}" Width="300" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Repo" Binding="{Binding Repo}" Width="200" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Beschreibung" Binding="{Binding Description}" Width="*" IsReadOnly="True"/>
+                </DataGrid.Columns>
+              </DataGrid>
+              <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="#EEE"/>
+              <GroupBox Grid.Row="2" Header="Rezepte auf GitHub suchen (autopkg search)" Margin="0,4,0,0">
+                <DockPanel>
+                  <DockPanel DockPanel.Dock="Top">
+                    <Button Name="btnSearch" Content="Suchen" DockPanel.Dock="Right"/>
+                    <Button Name="btnSearchAddRepo" Content="Repo des Treffers hinzufügen" DockPanel.Dock="Right"/>
+                    <TextBox Name="txtSearch"/>
+                  </DockPanel>
+                  <DataGrid Name="gridSearch" IsReadOnly="True" SelectionMode="Single">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="300"/>
+                      <DataGridTextColumn Header="Repo" Binding="{Binding Repo}" Width="250"/>
+                      <DataGridTextColumn Header="Pfad" Binding="{Binding Path}" Width="*"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                </DockPanel>
+              </GroupBox>
+            </Grid>
+          </DockPanel>
+        </TabItem>
+
+        <!-- ============================================================ Schedule -->
+        <TabItem Header="Zeitplan">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="8" MaxWidth="800" HorizontalAlignment="Left">
+              <GroupBox Header="Automatisch ausführen (Windows-Aufgabenplanung)">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,2">
+                    <RadioButton Name="rbDaily" Content="Täglich" GroupName="sched" Width="110" VerticalAlignment="Center"/>
+                    <RadioButton Name="rbWeekly" Content="Wöchentlich am" GroupName="sched" VerticalAlignment="Center"/>
+                    <ComboBox Name="cmbDay" Width="120" Margin="6,0"/>
+                    <RadioButton Name="rbHours" Content="Alle" GroupName="sched" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                    <TextBox Name="txtHours" Width="40" Margin="6,0"/>
+                    <TextBlock Text="Stunden" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,4">
+                    <TextBlock Text="Uhrzeit (HH:mm, bei »Alle n Stunden« Startzeit):" VerticalAlignment="Center"/>
+                    <TextBox Name="txtTime" Width="60" Margin="6,0"/>
+                  </StackPanel>
+                  <TextBlock TextWrapping="Wrap" Foreground="Gray" Margin="0,4"
+                             Text="Die Aufgabe läuft unter deinem Konto, solange du angemeldet bist (kein Kennwort gespeichert). Für Läufe ohne Anmeldung die Aufgabe danach in der Aufgabenplanung auf »Unabhängig von der Benutzeranmeldung« umstellen."/>
+                  <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Name="btnScheduleApply" Content="Zeitplan aktivieren / aktualisieren"/>
+                    <Button Name="btnScheduleRemove" Content="Zeitplan entfernen"/>
+                    <Button Name="btnScheduleRunNow" Content="Aufgabe jetzt starten"/>
+                    <Button Name="btnTaskScheduler" Content="Aufgabenplanung öffnen"/>
+                  </StackPanel>
+                  <TextBlock Name="txtScheduleState" Margin="0,8,0,0" FontFamily="Consolas" TextWrapping="Wrap"/>
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Lauf-Optionen (gelten für Zeitplan und »Jetzt ausführen«)">
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                  <CheckBox Grid.ColumnSpan="2" Name="chkRepoUpdate" Content="Vor jedem Lauf alle Repos aktualisieren (repo-update all)"/>
+                  <TextBlock Grid.Row="1" Text="Ausführlichkeit (-v):" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Row="1" Grid.Column="1" Name="cmbVerbosity" Width="120" HorizontalAlignment="Left" Margin="2"/>
+                  <TextBlock Grid.Row="2" Text="Zusätzliche run-Argumente:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" Name="txtExtraArgs" ToolTip="z. B. --post com.github.NickETH.recipes.SharedProcessors/… oder -k KEY=Wert"/>
+                  <TextBlock Grid.Row="3" Text="Override-Format:" VerticalAlignment="Center"/>
+                  <ComboBox Grid.Row="3" Grid.Column="1" Name="cmbOverrideFormat" Width="160" HorizontalAlignment="Left" Margin="2"/>
+                  <TextBlock Grid.Row="4" Text="Protokolle behalten (Tage):" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="4" Grid.Column="1" Name="txtLogDays" Width="60" HorizontalAlignment="Left"/>
+                  <Button Grid.Row="5" Grid.Column="1" Name="btnSaveRunOptions" Content="Speichern" HorizontalAlignment="Left"/>
+                </Grid>
+              </GroupBox>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <!-- ============================================================ Notifications -->
+        <TabItem Header="Benachrichtigungen">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="8" MaxWidth="800" HorizontalAlignment="Left">
+              <GroupBox Header="Wann">
+                <StackPanel>
+                  <CheckBox Name="chkNotifyNew" Content="Bei neuen Ergebnissen (Downloads, Builds, Importe …)"/>
+                  <CheckBox Name="chkNotifyFail" Content="Bei Fehlern"/>
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="E-Mail (SMTP)">
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                  <CheckBox Grid.ColumnSpan="2" Name="chkMail" Content="E-Mail senden"/>
+                  <TextBlock Grid.Row="1" Text="Server / Port:" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
+                    <TextBox Name="txtMailServer" Width="300"/>
+                    <TextBox Name="txtMailPort" Width="60"/>
+                    <CheckBox Name="chkMailSsl" Content="STARTTLS" Margin="8,0"/>
+                  </StackPanel>
+                  <TextBlock Grid.Row="2" Text="Benutzer:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" Name="txtMailUser" ToolTip="Leer = ohne Anmeldung bzw. mit Windows-Anmeldung"/>
+                  <TextBlock Grid.Row="3" Text="Kennwort:" VerticalAlignment="Center"/>
+                  <PasswordBox Grid.Row="3" Grid.Column="1" Name="pwdMail" ToolTip="Wird mit DPAPI (nur für dein Konto auf diesem PC) verschlüsselt gespeichert. Leer lassen = unverändert."/>
+                  <TextBlock Grid.Row="4" Text="Absender:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="4" Grid.Column="1" Name="txtMailFrom"/>
+                  <TextBlock Grid.Row="5" Text="Empfänger:" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="5" Grid.Column="1" Name="txtMailTo" ToolTip="Mehrere mit ; trennen"/>
+                </Grid>
+              </GroupBox>
+              <GroupBox Header="Microsoft Teams (Workflows-Webhook)">
+                <StackPanel>
+                  <CheckBox Name="chkTeams" Content="An Teams senden (Adaptive Card)"/>
+                  <TextBlock Text="Webhook-URL:" Margin="2,4,2,0"/>
+                  <PasswordBox Name="pwdTeams" ToolTip="Webhook-URL aus »Workflows → Bei Empfang einer Webhookanforderung in einem Kanal posten«. Leer lassen = unverändert."/>
+                  <TextBlock TextWrapping="Wrap" Foreground="Gray" Margin="2,2"
+                             Text="Kurz: Teams-Kanal → ••• → Workflows → Vorlage »Bei Empfang einer Webhookanforderung in einem Kanal posten« → Team/Kanal wählen → die angezeigte URL hier einfügen."/>
+                  <Button Name="btnHelpTeams" Content="Anleitung Teams (Schritt für Schritt)" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </GroupBox>
+              <GroupBox Header="Slack (Incoming Webhook)">
+                <StackPanel>
+                  <CheckBox Name="chkSlack" Content="An Slack senden"/>
+                  <TextBlock Text="Webhook-URL:" Margin="2,4,2,0"/>
+                  <PasswordBox Name="pwdSlack" ToolTip="https://hooks.slack.com/services/… – leer lassen = unverändert"/>
+                  <TextBlock TextWrapping="Wrap" Foreground="Gray" Margin="2,2"
+                             Text="Kurz: api.slack.com/apps → Create New App → From scratch → Incoming Webhooks einschalten → Add New Webhook to Workspace → Kanal wählen → URL (https://hooks.slack.com/services/…) hier einfügen."/>
+                  <Button Name="btnHelpSlack" Content="Anleitung Slack (Schritt für Schritt)" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </GroupBox>
+              <StackPanel Orientation="Horizontal">
+                <Button Name="btnSaveNotify" Content="Speichern"/>
+                <Button Name="btnTestNotify" Content="Speichern und Test senden"/>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+
+        <!-- ============================================================ config.json -->
+        <TabItem Header="config.json">
+          <DockPanel Margin="6">
+            <TextBlock Name="txtConfigFile" DockPanel.Dock="Top" Foreground="Gray" Margin="0,0,0,4"/>
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,4,0,0">
+              <Button Name="btnConfigReload" Content="Neu laden"/>
+              <Button Name="btnConfigAdd" Content="Eintrag hinzufügen"/>
+              <Button Name="btnConfigRemove" Content="Eintrag entfernen"/>
+              <Button Name="btnConfigSave" Content="Speichern"/>
+              <Button Name="btnConfigOpen" Content="Im Editor öffnen"/>
+              <TextBlock VerticalAlignment="Center" Foreground="Gray" Margin="8,0" Text="Typ json: Wert als JSON (Listen, Objekte). Vor dem Speichern wird config.json.bak angelegt."/>
+            </StackPanel>
+            <DataGrid Name="gridConfig" SelectionMode="Single">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Schlüssel" Binding="{Binding Key, UpdateSourceTrigger=PropertyChanged}" Width="240"/>
+                <DataGridComboBoxColumn x:Name="colConfigKind" Header="Typ" SelectedItemBinding="{Binding Kind}" Width="80"/>
+                <DataGridTextColumn Header="Wert" Binding="{Binding Value, UpdateSourceTrigger=PropertyChanged}" Width="*">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+              </DataGrid.Columns>
+            </DataGrid>
+          </DockPanel>
+        </TabItem>
+      </TabControl>
+
+      <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="#EEE"/>
+
+      <DockPanel Grid.Row="2">
+        <DockPanel DockPanel.Dock="Top" Margin="0,2">
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+            <Button Name="btnClearLog" Content="Ausgabe leeren"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal">
+            <Button Name="btnRunNow" Content="▶ Run-Liste jetzt ausführen" FontWeight="SemiBold"/>
+            <Button Name="btnCancel" Content="Abbrechen" IsEnabled="False"/>
+            <TextBlock Name="txtRunList" VerticalAlignment="Center" Margin="10,0" Foreground="Gray"/>
+          </StackPanel>
+        </DockPanel>
+        <TextBox Name="txtLog" IsReadOnly="True" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto"
+                 HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap" Background="#FAFAFA"/>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>
