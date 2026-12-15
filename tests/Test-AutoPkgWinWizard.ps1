@@ -77,6 +77,7 @@ $settings = [ordered]@{
 }
 Write-Utf8 "$DataDir\settings.json" ($settings | ConvertTo-Json)
 Write-Utf8 "$DataDir\recipe_list.txt" "local.download.Firefox`ncom.github.test.build.7-Zip`nUnknown.download`n"
+Write-Utf8 "$DataDir\jobs\Browser.txt" "com.github.test.build.7-Zip`n"
 Write-Utf8 "$DataDir\repo-cache.json" (ConvertTo-Json @(
     @{ Name = 'autopkg/foo-recipes'; Url = 'https://github.com/autopkg/foo-recipes'; Stars = 3; Description = 'Foo'; Updated = '2026-01-01' },
     @{ Name = 'autopkg/other'; Url = 'https://github.com/autopkg/other'; Stars = 9; Description = 'kein Recipe-Repo'; Updated = '' },
@@ -193,7 +194,7 @@ function Invoke-GuiSmoke([string]$name) {
 
 Write-Host 'Setup'
 $st = @(Get-SetupStatus $s)
-Assert ($st.Count -ge 13 -and ($st | Where-Object Name -eq 'AutoPkg') -and @($st | Where-Object Optional).Count -eq 1 -and ($st[0].State -in [string][char]0x2714, [string][char]0x2718)) 'Komponenten-Status'
+Assert ($st.Count -ge 16 -and ($st | Where-Object Name -eq 'AutoPkg') -and @($st | Where-Object Optional).Count -eq 4 -and ($st[0].State -in [string][char]0x2714, [string][char]0x2718)) 'Komponenten-Status'
 $bmsCfg = Join-Path $WorkDir 'bms\config.json'
 Write-Utf8 $bmsCfg '{ "BMS_SERVER1": "bms.example.test", "BMS_SERVER_PORT": "8443", "OTHER": 1 }'
 $sb = [pscustomobject]@{ ConfigPath = $bmsCfg }
@@ -215,6 +216,117 @@ Remove-Item Function:\Start-Process
 $wout = '' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wrapper
 $res = if (Test-Path "$WorkDir\target.out") { [IO.File]::ReadAllText("$WorkDir\target.out") } else { '' }
 Assert ($res -eq "it's.test|443|True|$(Split-Path $fakeTarget)" -and ($wout -join ' ') -match 'Exit-Code 2' -and -not (Test-Path $wrapper) -and -not @(Get-ChildItem $SetupWorkDir -Filter 'params-*.json')) 'Konsolen-Wrapper: Parameter, Arbeitsordner, Exit-Code, räumt auf'
+
+Write-Host 'Python-Pakete / Playwright'
+$reqSample = Join-Path $WorkDir 'req\requirements-processors.txt'
+Write-Utf8 $reqSample "# comment`n--prefer-binary`npython-msilib        # msilib`nPyWin32`nmsl.loadlib>=1.0`n`nplaywright  # browser`npython_magic_standalone   # x`n"
+Assert ((@(Get-RequirementNames $reqSample) -join ',') -eq 'python-msilib,pywin32,msl-loadlib,playwright,python-magic-standalone') 'requirements: Namen ohne Kommentare/Optionen/Versionen, normalisiert'
+Assert ($null -eq (Get-PythonPackages $s)) 'Paketliste: unerwartete Ausgabe -> $null (nicht prüfbar)'
+Assert ($null -eq (Find-ProcessorRequirements $s)) 'requirements: nicht gefunden ohne NickETH-Repo'
+Write-Utf8 (Join-Path $SetupWorkDir "python\$ReqFileName") 'playwright'
+Assert ((Find-ProcessorRequirements $s) -eq (Join-Path $SetupWorkDir "python\$ReqFileName")) 'requirements: letzter Download wird gefunden'
+$rc2 = Get-ProcessorRequirementCommands ([pscustomobject]@{ PythonExe = 'C:\Program Files\Python314\python.exe' }) 'C:\x y\r.txt'
+Assert ($rc2[0] -eq '"C:\Program Files\Python314\python.exe" -m pip install --prefer-binary -r "C:\x y\r.txt"' -and $rc2[1] -eq '"C:\Program Files\Python314\python.exe" -m playwright install --no-shell chromium') 'Befehle wie im NickETH-README'
+$rp = Get-ProcessorRequirementParams $s $reqSample -SkipPlaywright
+Assert ($rp.PythonExe -eq $fake -and $rp.RequirementsFile -eq $reqSample -and $rp.SkipPlaywright -and -not $rp.Contains('SkipPip') -and $rp.RequirementsUrl -like '*NickETH-recipes/master/requirements-processors.txt') 'Parameter für Install-ProcessorRequirements.ps1'
+$io = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ReqScriptPath -PythonExe $fake -RequirementsFile $reqSample -Lang en
+$iot = $io -join "`n"
+Assert ($LASTEXITCODE -eq 0 -and $iot -match 'fake-autopkg: -m pip install --prefer-binary -r .*requirements-processors\.txt' -and $iot -match 'fake-autopkg: -m playwright install --no-shell chromium') 'Install-Skript: pip -r und playwright install'
+
+Write-Host 'Share-Anmeldeinformation'
+Assert ((Get-UncServer '\\bms01.dom.test\dip$\SW-Packs-in\Apl') -eq 'bms01.dom.test' -and (Get-UncServer '\\srv') -eq 'srv' -and (Get-UncServer 'C:\x') -eq '' -and (Get-UncServer '') -eq '') 'Server aus UNC-Pfad'
+Assert ($null -eq (Get-ShareCredential 'wizardtest-nonexistent.invalid') -and -not (Remove-ShareCredential 'wizardtest-nonexistent.invalid')) 'Credential Manager: nicht vorhandene Anmeldeinformation'
+$cp = Get-ShareCredentialParams ' \\bms01\dip$\in ' ' DOM\svc '
+Assert ($cp.Server -eq 'bms01' -and $cp.UserName -eq 'DOM\svc' -and $cp.TestPath -eq '\\bms01\dip$\in') 'Parameter für Set-ShareCredential.ps1'
+$thrown = $false; try { [void](Get-ShareCredentialParams 'D:\in' 'x') } catch { $thrown = $true }
+Assert $thrown 'kein UNC-Pfad -> Fehler'
+$bmsCfg2 = Join-Path $WorkDir 'bms2\config.json'
+Write-Utf8 $bmsCfg2 '{ "BMS_IMPORT_PATH_TST": "\\\\wizardtest-nonexistent.invalid\\in" }'
+$st2 = @(Get-SetupStatus ([pscustomobject]@{ ConfigPath = $bmsCfg2; PythonExe = $fake; AutoPkgScript = '' }))
+$ci = $st2 | Where-Object Name -like '*wizardtest-nonexistent.invalid*'
+Assert ($ci -and $ci.Optional -and -not $ci.Ok) 'Status: Anmeldeinformation für den Import-Server'
+
+Write-Host 'Version / AutoPkg Shell / PATH'
+Assert ($AppVersion -match '^\d+\.\d+\.\d+$' -and ((Get-Content (Join-Path $AppRoot 'AutoPkgWinWizard.ps1') -TotalCount 6) -join "`n") -match "Version: $([regex]::Escape($AppVersion))") "Version $AppVersion in Core und Skript-Kopf"
+$sa = Get-AutoPkgShellArguments ([pscustomobject]@{ PythonExe = 'C:\P y\py.exe'; AutoPkgScript = 'C:\Tools\AutoPkg\autopkg.py' })
+Assert (($sa -join '|') -match '-NoExit\|.*-File\|.*AutoPkgShell\.ps1\|-DataDir\|.*\|-PythonExe\|C:\\P y\\py\.exe\|-AutoPkgScript\|C:\\Tools\\AutoPkg\\autopkg\.py$') 'Shell-Aufruf mit Python und autopkg.py'
+$script:shellStart = $null
+function Start-Process { $script:shellStart = $args }
+try { Start-AutoPkgShell ([pscustomobject]@{ PythonExe = 'C:\P y\py.exe'; AutoPkgScript = 'C:\Tools\AutoPkg\autopkg.py' }) } catch { $script:shellStart = "FEHLER: $_" }
+Remove-Item function:Start-Process
+Assert ("$script:shellStart" -match 'AutoPkgShell\.ps1' -and "$script:shellStart" -notmatch 'FEHLER') "Start-AutoPkgShell startet die Shell ($script:shellStart)"
+$sh = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$(Join-Path $AppRoot 'AutoPkgShell.ps1')' -PythonExe '$fake' -DataDir '$DataDir' | Out-Null; `$Host.UI.RawUI.WindowTitle; `$Host.UI.RawUI.ForegroundColor; autopkg version"
+$sht = $sh -join "`n"
+Assert ($sht -match 'AutoPkg Shell' -and $sht -match 'Cyan' -and $sht -match 'fake-autopkg: C:\\Tools\\AutoPkg\\autopkg\.py version') "Shell: Titel, türkise Schrift, Befehl autopkg ($($sh -join ' | '))"
+$savedPath = $env:Path
+try {
+    $regFirst = @("$([Environment]::GetEnvironmentVariable('Path', 'Machine'))" -split ';' | Where-Object { $_ })[0]
+    $env:Path = 'C:\nur\im\prozess'
+    $chg = Update-EnvironmentPath
+    Assert ($chg -and ($env:Path -split ';') -contains $regFirst -and ($env:Path -split ';') -contains 'C:\nur\im\prozess') 'PATH aus der Registry ergänzt, eigene Einträge bleiben'
+    Assert (-not (Update-EnvironmentPath)) 'zweiter Aufruf: nichts Neues'
+} finally { $env:Path = $savedPath }
+
+Write-Host 'Job-Listen'
+Assert ((Test-JobName 'Browser') -and (Test-JobName 'Wöchentlich (Mo) v1.2') -and -not (Test-JobName 'a"b') -and -not (Test-JobName '..\x') -and -not (Test-JobName 'x.') -and -not (Test-JobName '')) 'gültige/ungültige Namen'
+Assert ((Get-JobPath '') -eq $RecipeListPath -and (Get-JobPath 'Browser') -eq "$DataDir\jobs\Browser.txt") 'Pfade: leer = Run-Liste'
+Save-RecipeList @('A.download', 'B.download', 'A.download') 'Täglich'
+Assert ((@(Get-JobNames) -join ',') -eq 'Browser,Täglich' -and (@(Get-RecipeList 'Täglich') -join ',') -eq 'A.download,B.download' -and @(Get-RecipeList).Count -eq 3) 'speichern, auflisten, Run-Liste unverändert'
+$thrown = $false; try { Save-RecipeList @('x') 'a/b' } catch { $thrown = $true }
+Assert $thrown 'ungültiger Name -> Fehler'
+$ja = Get-WizardTaskArguments ([pscustomobject]@{ ScheduleJob = 'Täglich' }) 'C:\a b\AutoPkgWinWizard.ps1'
+Assert ($ja -eq '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\a b\AutoPkgWinWizard.ps1" -Run -Job "Täglich"' -and (Get-WizardTaskArguments ([pscustomobject]@{ ScheduleJob = '' }) 'x.ps1') -notmatch '-Job') "Aufgaben-Argumente: $ja"
+$oj = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $AppRoot 'AutoPkgWinWizard.ps1') -Run -DataDir $DataDir -Job 'Täglich' -NoRepoUpdate -NoNotify
+$ojt = $oj -join "`n"
+Assert ($LASTEXITCODE -eq 0 -and $ojt -match 'Job-Liste: Täglich' -and $ojt -match 'run -vv A\.download B\.download --report-plist') '-Run -Job führt die Job-Liste aus'
+Assert (([IO.File]::ReadAllText("$DataDir\last-run.json") | ConvertFrom-Json).Job -eq 'Täglich') 'last-run.json mit Job'
+$oj2 = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $AppRoot 'AutoPkgWinWizard.ps1') -Run -DataDir $DataDir -Job 'Gibts nicht' -NoRepoUpdate -NoNotify
+Assert ($LASTEXITCODE -eq 1 -and ($oj2 -join ' ') -match 'Job-Liste »Gibts nicht« gibt es nicht') 'fehlende Job-Liste -> Exit-Code 1'
+Remove-JobList 'Täglich'
+Assert ((@(Get-JobNames) -join ',') -eq 'Browser') 'löschen'
+
+Write-Host 'GitLab'
+$gl = ConvertTo-GitLabRepo ' https://gitlab.example.test/grp/sub/autopkg-recipes/-/tree/main '
+Assert ($gl.Host -eq 'gitlab.example.test' -and $gl.Path -eq 'grp/sub/autopkg-recipes' -and $gl.CloneUrl -eq 'https://gitlab.example.test/grp/sub/autopkg-recipes.git' -and $gl.ApiUrl -eq 'https://gitlab.example.test/api/v4/projects/grp%2Fsub%2Fautopkg-recipes') 'Projekt-URL -> Host, Pfad, Clone- und API-URL'
+Assert ((ConvertTo-GitLabRepo 'https://gitlab.example.test/grp/repo.git/').CloneUrl -eq 'https://gitlab.example.test/grp/repo.git') '.git und / am Ende'
+$bad = 0
+foreach ($u in 'http://gitlab.example.test/grp/repo', 'https://gitlab.example.test/repo', 'https://user:tok@gitlab.example.test/grp/repo', 'gitlab.example.test/grp/repo') {
+    try { [void](ConvertTo-GitLabRepo $u) } catch { $bad++ }
+}
+Assert ($bad -eq 4) 'ungültige URLs (http, ohne Gruppe, mit Zugangsdaten, ohne https) abgelehnt'
+Assert (@(Get-GitLabCredentials 'wizardtest-nonexistent.invalid').Count -eq 0) 'Credential Manager: keine Git-Anmeldeinformation'
+$gt = Test-GitLabToken (ConvertTo-GitLabRepo 'https://wizardtest-nonexistent.invalid/grp/repo') 'x'
+Assert (-not $gt.Ok -and $gt.Message -match 'nicht erreichbar: \S') "Token-Prüfung ohne Server: $($gt.Message)"
+
+Write-Host 'Autologon'
+$an = Get-AutologonExeName
+Assert ($an -in 'Autologon64.exe', 'Autologon64a.exe', 'Autologon.exe') "Programm für diese Architektur: $an"
+$as = Get-AutologonStatus
+Assert ($as.Enabled -is [bool] -and $null -ne $as.User) "Status aus Winlogon (aktiv: $($as.Enabled))"
+Assert (Test-MicrosoftSignature "$env:SystemRoot\System32\notepad.exe") 'Signaturprüfung erkennt Microsoft-Datei'
+Assert (-not (Test-MicrosoftSignature $fake)) 'Signaturprüfung lehnt unsignierte Datei ab'
+
+Write-Host 'Override-Ordner'
+Write-Utf8 "$repo\Firefox\Firefox.mst" 'mst'
+Write-Utf8 "$repo\Firefox\sub\install.cmd" 'cmd'
+Write-Utf8 "$repo\Firefox\.hidden\x.txt" 'x'
+$ov2 = Join-Path $WorkDir 'ov2'
+Write-Utf8 "$ov2\Firefox.download.recipe.yaml" "Identifier: local.download.Firefox`nParentRecipe: com.github.test.download.Firefox`n"
+$r1 = Sync-OverrideFolder $s "$ov2\Firefox.download.recipe.yaml" "$repo\Firefox\Firefox.download.recipe.yaml" @($ov2) @($repo)
+Assert ($r1.Added -eq 2 -and $r1.Moved -and $r1.TargetDir -eq "$ov2\Firefox" -and (Test-Path "$ov2\Firefox\Firefox.mst") -and (Test-Path "$ov2\Firefox\sub\install.cmd") -and -not (Test-Path "$ov2\Firefox\.hidden")) "Zusatzdateien kopiert ($($r1.Added) neu)"
+Assert (-not (Test-Path "$ov2\Firefox.download.recipe.yaml") -and ([IO.File]::ReadAllText("$ov2\Firefox\Firefox.download.recipe.yaml") -match 'local\.download') -and $r1.OverridePath -eq "$ov2\Firefox\Firefox.download.recipe.yaml") 'Override in den Unterordner verschoben, Rezept nicht kopiert'
+(Get-Item "$repo\Firefox\Firefox.mst").LastWriteTime = (Get-Date).AddMinutes(5)
+Write-Utf8 "$ov2\Firefox\sub\install.cmd" 'lokal geändert'
+$r2 = Sync-OverrideFolder $s $r1.OverridePath "$repo\Firefox\Firefox.download.recipe.yaml" @($ov2) @($repo)
+Assert ($r2.Updated -eq 1 -and $r2.Unchanged -eq 1 -and $r2.Added -eq 0 -and -not $r2.Moved -and ([IO.File]::ReadAllText("$ov2\Firefox\sub\install.cmd") -eq 'lokal geändert')) 'Aktualisieren: neuere Quelle ersetzt, lokale Änderung bleibt'
+$fo = Format-OverrideSyncResult $r2 'Firefox.download'
+Assert ($fo -match '^Firefox\.download: 0 neu, 1 aktualisiert, 1 unverändert') "Protokollzeile: $fo"
+Write-Utf8 "$ov2\Top.download.recipe.yaml" 'Identifier: local.Top'
+Write-Utf8 "$repo\Top.download.recipe.yaml.txt" 'x'
+$r3 = Sync-OverrideFolder $s "$ov2\Top.download.recipe.yaml" "$repo\Top.download.recipe.yaml.txt" @($ov2) @($repo)
+Assert (-not $r3.TargetDir -and $r3.Message -and (Test-Path "$ov2\Top.download.recipe.yaml")) 'Rezept im Repo-Wurzelordner: nichts kopiert'
+Remove-Item "$repo\Top.download.recipe.yaml.txt", "$repo\Firefox\Firefox.mst", "$repo\Firefox\sub", "$repo\Firefox\.hidden" -Recurse -Force
+Assert ((@(Get-OverrideDirs $s) -join '|') -eq $ovr) 'Override-Ordner aus config.json'
 
 Write-Host 'Recipe Editor'
 Assert ((Find-RecipeEditor $s) -eq $fakeEditor) 'Start.cmd in den Einstellungen -> AutoPkgRecipeEditor.ps1 daneben'
@@ -263,7 +375,17 @@ if ($Gui) {
     Assert ($all -match 'SMOKE search=2') 'Suche (asynchron) liefert Treffer'
     Assert ($all -match 'setup-tab=Setup setup-items=1\d .*bms-port=443 bms-server= bms-btn=Einrichten') 'Setup-Reiter: Status-Liste und BMS-Formular'
     Assert ($all -match 'config-default=.*\\AutoPkg\\config\.json  \(Standard\)') 'config.json: Standardpfad als grauer Hinweis'
-    Assert ($all -match 'title=AutoPkg Win Wizard editor=.*\\editor\\AutoPkgRecipeEditor\.ps1 editor-btn=Im Recipe Editor öffnen\|True editor-ctx=Im Recipe Editor öffnen') 'Fenstertitel und Recipe-Editor-Knopf/Kontextmenü'
+    Assert ($all -match 'jump-bms=([1-9]\d+) jump-btn=3\. BMS anbinden ↓ bms-header=3\. Optional') "Sprung-Knopf scrollt zum BMS-Bereich ($([regex]::Match($all, 'jump-bms=\d+').Value))"
+    Assert ($all -match 'req-source=.*requirements-processors\.txt req-cmd=.*fake-autopkg\.cmd -m pip install --prefer-binary -r .* \| .*-m playwright install --no-shell chromium req-btn=Installieren') 'Python-Pakete: Datei und beide Befehle'
+    Assert ($all -match 'share-server=\(der Importpfad ist kein UNC-Pfad .*share-btn=Anmeldeinformation hinterlegen …\|False') 'Share-Anmeldeinformation: ohne UNC-Pfad deaktiviert'
+    Assert ($all -match 'gitlab-state=\(Projekt-URL eingeben\) gitlab-btn=Token speichern und Repo hinzufügen\|False gitlab-user=oauth2 autologon-btn=Autologon herunterladen und öffnen …') 'GitLab/Autologon: Ausgangszustand'
+    Assert ($all -match 'gitlab-url-btn=True gitlab-url-state=kein Token für gitlab\.example\.test gespeichert') 'GitLab: Projekt-URL erkannt'
+    Assert ($all -match 'jobs=\(Run-Liste\)=,Browser=Browser sched-jobs=\(Run-Liste\),Browser sched-sel=\(Run-Liste\)') 'Job-Listen in Rezepte und Zeitplan'
+    Assert ($all -match 'job-active=Browser job-selected=com\.github\.test\.build\.7-Zip job-info=Job-Liste »Browser«: 1 Rezept\(e\) .* run-btn=▶ Job-Liste jetzt ausführen job-del=True') 'Job-Liste wählen zeigt ihre Häkchen'
+    Assert ($all -match 'job-file=com\.github\.test\.build\.7-Zip,com\.github\.test\.download\.Firefox runlist-unchanged=3') 'Häkchen ändern die Job-Liste, nicht die Run-Liste'
+    Assert ($all -match 'job-back=\|2 run-btn0=▶ Run-Liste jetzt ausführen') 'zurück zur Run-Liste'
+    Assert ($all -match 'ov-copy=True ov-sync=Override-Ordner aktualisieren ov-ctx=Override-Ordner aktualisieren') 'Override-Ordner: Option und Knöpfe'
+    Assert ($all -match "title=AutoPkg Win Wizard $([regex]::Escape($AppVersion)) editor=.*\\editor\\AutoPkgRecipeEditor\.ps1 editor-btn=Im Recipe Editor öffnen\|True editor-ctx=Im Recipe Editor öffnen") 'Fenstertitel und Recipe-Editor-Knopf/Kontextmenü'
     Assert ($all -match 'log-has-result=True' -and $all -match 'lastrun=.*1 neue Ergebnisse, 1 Fehler') 'Lauf aus der GUI, Ausgabe und letzter Lauf'
     Assert ($all -match 'config-saved=RECIPE_OVERRIDE_DIRS,RECIPE_REPO_DIR,RECIPE_REPOS,RECIPE_SEARCH_DIRS,SOME_FLAG,NEW_KEY searchdirs=2 flag=True') 'config.json-Tab speichert verlustfrei'
 
@@ -276,6 +398,8 @@ if ($Gui) {
     Assert ($en -match 'add-defaults=Add default repos \(6\)' -and $en -match 'status=Ready – 3 recipes') 'Statustexte englisch'
     Assert ($en -match 'lastrun=.*1 new results, 1 errors') 'Letzter Lauf englisch'
     Assert ($en -match 'editor-btn=Open in Recipe Editor\|True editor-ctx=Open in Recipe Editor') 'Recipe Editor englisch'
+    Assert ($en -match 'gitlab-btn=Store token and add repo' -and $en -match 'autologon-btn=Download and open Autologon …' -and $en -match 'jobs=\(Run list\)=,Browser' -and $en -match 'run-btn=▶ Run job list now') 'GitLab, Autologon, Job-Listen englisch'
+    Assert ($en -match 'jump-btn=3\. Connect BMS ↓ bms-header=3\. Optional: connect' -and $en -match 'req-btn=Install' -and $en -match 'share-btn=Store credential …' -and $en -match 'ov-sync=Update override folder') 'Neue Setup-/Override-Texte englisch'
     Assert ($en -match 'bms-btn=Set up \(config.json \+ password\)' -and $en -match 'setup-summary=(All components|\d+ of \d+ components)') 'Setup-Reiter englisch'
 }
 

@@ -2,6 +2,7 @@
 <#
 .SYNOPSIS
     AutoPkg Win Wizard - GUI for AutoPkg for Windows.
+    Version: 1.0.4
 .DESCRIPTION
     Without parameters: starts the GUI.
     -Run: runs the run list without GUI (for Task Scheduler), with report and notifications.
@@ -9,6 +10,8 @@
     Run the run list instead of starting the GUI.
 .PARAMETER Recipes
     Only with -Run: these recipes instead of the run list (separated by ;).
+.PARAMETER Job
+    Only with -Run: run this job list (saved on the Recipes tab) instead of the run list.
 .PARAMETER NoRepoUpdate
     Only with -Run: no "repo-update all" before the run.
 .PARAMETER NoNotify
@@ -19,10 +22,14 @@
     .\AutoPkgWinWizard.ps1 -Run
 .EXAMPLE
     .\AutoPkgWinWizard.ps1 -Run -Recipes "Firefox.download;local.build.7-Zip" -NoRepoUpdate -NoNotify
+.EXAMPLE
+    .\AutoPkgWinWizard.ps1 -Run -Job "Browser"
 #>
 param(
     [switch]$Run,
     [string]$Recipes,
+    # name of a job list (<DataDir>\jobs\<name>.txt) instead of the run list
+    [string]$Job,
     [switch]$NoRepoUpdate,
     [switch]$NoNotify,
     [string]$DataDir,
@@ -42,7 +49,7 @@ if ($Run) {
     try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
     $list = $null
     if ($Recipes) { $list = @($Recipes -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-    $rc = Invoke-WizardRun -Recipes $list -NoRepoUpdate:$NoRepoUpdate -NoNotify:$NoNotify
+    $rc = Invoke-WizardRun -Recipes $list -Job $Job -NoRepoUpdate:$NoRepoUpdate -NoNotify:$NoNotify
     exit $rc
 }
 
@@ -67,6 +74,7 @@ $Window = [Windows.Markup.XamlReader]::Parse($xaml)
 foreach ($m in [regex]::Matches($xaml, '\bName="(\w+)"')) {
     Set-Variable -Name $m.Groups[1].Value -Value $Window.FindName($m.Groups[1].Value) -Scope Script
 }
+$Window.Title = "$AppTitle $AppVersion"
 
 # Translate the UI texts (key = German text from MainWindow.xaml)
 function Convert-UiTexts($o) {
@@ -243,6 +251,7 @@ function Stop-Runner {
 function Start-RunProcess([string[]]$recipeKeys, [switch]$Adhoc) {
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Run', '-DataDir', $DataDir)
     $title = T 'Run-Liste ausführen'
+    if (-not $recipeKeys -and $script:ActiveJob) { $a += @('-Job', $script:ActiveJob); $title = (T 'Job-Liste »{0}« ausführen') -f $script:ActiveJob }
     if ($recipeKeys) { $a += @('-Recipes', ($recipeKeys -join ';')); $title = (T '{0} Rezept(e) ausführen') -f $recipeKeys.Count }
     if ($Adhoc) { $a += @('-NoRepoUpdate', '-NoNotify') }
     [void](Start-Async $title 'powershell.exe' $a $null $AppRoot { Update-LastRun })
@@ -297,11 +306,13 @@ function Show-RunSettings {
     $rbHours.IsChecked = $s.ScheduleMode -eq 'Hours'
     $txtTime.Text = $s.ScheduleTime
     $txtHours.Text = "$($s.ScheduleHours)"
+    Update-JobCombos ([string]$s.ScheduleJob)
     Get-Combo $cmbDay @(@('Montag', 'Monday'), @('Dienstag', 'Tuesday'), @('Mittwoch', 'Wednesday'), @('Donnerstag', 'Thursday'), @('Freitag', 'Friday'), @('Samstag', 'Saturday'), @('Sonntag', 'Sunday')) $s.ScheduleDay
     $chkRepoUpdate.IsChecked = [bool]$s.RepoUpdateBeforeRun
     Get-Combo $cmbVerbosity @(@('still', 0), @('-v', 1), @('-vv', 2), @('-vvv', 3), @('-vvvv', 4)) ([int]$s.Verbosity)
     $txtExtraArgs.Text = $s.ExtraRunArgs
     Get-Combo $cmbOverrideFormat @(@('AutoPkg-Standard', ''), @('yaml', 'yaml'), @('plist', 'plist')) $s.OverrideFormat
+    $chkOverrideCopyFolder.IsChecked = [bool]$s.OverrideCopyFolder
     $txtLogDays.Text = "$($s.LogRetentionDays)"
 }
 
@@ -316,10 +327,12 @@ function Save-RunSettings {
     $s.ScheduleTime = ([datetime]::ParseExact($txtTime.Text.Trim().PadLeft(5, '0'), 'HH:mm', $null)).ToString('HH:mm')
     $s.ScheduleDay = Get-ComboTag $cmbDay
     $s.ScheduleHours = $h
+    $s.ScheduleJob = [string](Get-ComboTag $cmbScheduleJob)
     $s.RepoUpdateBeforeRun = [bool]$chkRepoUpdate.IsChecked
     $s.Verbosity = [int](Get-ComboTag $cmbVerbosity)
     $s.ExtraRunArgs = $txtExtraArgs.Text.Trim()
     $s.OverrideFormat = [string](Get-ComboTag $cmbOverrideFormat)
+    $s.OverrideCopyFolder = [bool]$chkOverrideCopyFolder.IsChecked
     $s.LogRetentionDays = $d
     Save-Settings $s
 }
@@ -411,6 +424,8 @@ function Invoke-InstallCheck {
 # ------------------------------------------------------------------ setup
 
 function Update-SetupStatus {
+    # new programs (PreReq installer) are only found with the current PATH from the registry
+    if (Update-EnvironmentPath) { Add-Log (T 'PATH aus der Registry neu geladen.') }
     $items = @(Get-SetupStatus $script:Settings)
     $gridSetup.ItemsSource = $items
     $missing = @($items | Where-Object { -not $_.Ok -and -not $_.Optional })
@@ -440,8 +455,32 @@ function Start-PreReqInstaller {
     try { $path = Save-PreReqScript } catch { $Window.Cursor = $null; Show-Message ((T 'Download fehlgeschlagen:') + "`n$($_.Exception.Message)") 'Error'; return }
     $Window.Cursor = $null
     Add-Log ((T 'PreReq-Installer gestartet: {0}') -f $path)
-    [void](Start-ConsoleScript $path $null 'AutoPkg PreReq-Installer' (Split-Path $path))
+    $script:PrereqProcess = Start-ConsoleScript $path $null 'AutoPkg PreReq-Installer' (Split-Path $path) -PassThru
+    $script:PrereqTimer.Start()
     Set-Status (T 'PreReq-Installer läuft im eigenen Fenster – danach »Neu prüfen« klicken.')
+}
+
+# When the PreReq console window is closed: reload PATH, check again and offer a restart of the wizard,
+# because programs started from here (Python, Git, autopkg) must see the new PATH.
+$script:PrereqTimer = New-Object Windows.Threading.DispatcherTimer
+$script:PrereqTimer.Interval = [TimeSpan]::FromSeconds(2)
+$script:PrereqTimer.Add_Tick({
+    $p = $script:PrereqProcess
+    if ($p -and -not $p.HasExited) { return }
+    $script:PrereqTimer.Stop()
+    $script:PrereqProcess = $null
+    Update-SetupStatus
+    Update-ReqInfo
+    $q = T "Der PreReq-Installer ist beendet.`n`nDamit neu installierte Programme (Python, Git, WiX …) überall gefunden werden, sollte AutoPkg Win Wizard neu gestartet werden. Jetzt neu starten?"
+    if ((Show-Message $q 'Question' 'YesNo') -eq 'Yes') { Restart-Wizard }
+})
+
+function Restart-Wizard {
+    if ($script:Runner) { Show-Message (T 'Es läuft noch ein Vorgang – bitte warten oder abbrechen und dann neu starten.'); return }
+    [void](Update-EnvironmentPath)   # the new instance inherits the environment of this process
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-DataDir', "`"$DataDir`"")
+    Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden
+    $Window.Close()
 }
 
 function Start-BmsSetup([string]$mode) {
@@ -453,6 +492,195 @@ function Start-BmsSetup([string]$mode) {
     } catch { Show-Error $_; return }
     Add-Log ('> Initialize-AutoPkgBMS.ps1 ' + (@($p.Keys | ForEach-Object { if ($p[$_] -is [bool]) { "-$_" } else { "-$_ $($p[$_])" } }) -join ' '))
     Set-Status (T 'BMS-Setup läuft im eigenen Fenster – danach »Aus config.json neu laden« klicken.')
+}
+
+# Scrolls the Setup page so that the section is at the top
+function Show-SetupSection($section) {
+    $tabs.SelectedItem = $tabSetup
+    $svSetup.UpdateLayout()
+    try {
+        $y = $section.TransformToAncestor($pnlSetup).Transform((New-Object Windows.Point 0, 0)).Y
+        $svSetup.ScrollToVerticalOffset([Math]::Max(0, $y))
+        $svSetup.UpdateLayout()
+    } catch { $section.BringIntoView() }
+}
+
+# ---- Python packages / Playwright
+
+function Update-ReqInfo {
+    $script:ReqFile = Find-ProcessorRequirements $script:Settings
+    if ($script:ReqFile) {
+        $txtReqSource.Text = $script:ReqFile
+        $txtReqSource.Foreground = [Windows.Media.Brushes]::Black
+    } else {
+        $txtReqSource.Text = T 'nicht lokal vorhanden – wird beim Installieren von GitHub geladen'
+        $txtReqSource.Foreground = [Windows.Media.Brushes]::Gray
+    }
+    $txtReqCommands.Text = (Get-ProcessorRequirementCommands $script:Settings $(if ($script:ReqFile) { $script:ReqFile } else { $ReqFileName })) -join "`r`n"
+}
+
+function Start-ReqInstall {
+    $pip = [bool]$chkReqPip.IsChecked
+    $pw = [bool]$chkReqPlaywright.IsChecked
+    if (-not $pip -and -not $pw) { Show-Message (T 'Bitte mindestens einen Schritt auswählen.'); return }
+    $p = Get-ProcessorRequirementParams $script:Settings $script:ReqFile -SkipPip:(-not $pip) -SkipPlaywright:(-not $pw)
+    try { [void](Start-ConsoleScript $ReqScriptPath $p (T 'AutoPkg Python-Pakete') $SetupWorkDir) } catch { Show-Error $_; return }
+    Add-Log ((T 'Python-Pakete / Playwright: gestartet im eigenen Fenster') + "`r`n  " + ($txtReqCommands.Text -replace "`r`n", "`r`n  "))
+    Set-Status (T 'Installation läuft im eigenen Fenster – danach »Neu prüfen« klicken.')
+}
+
+# ---- Windows credential for the import share
+
+function Update-ShareCredState {
+    $server = Get-UncServer $txtBmsPath.Text
+    $btnShareCredSave.IsEnabled = [bool]$server
+    $btnShareTest.IsEnabled = [bool]$server
+    if (-not $server) {
+        $txtShareServer.Text = T '(der Importpfad ist kein UNC-Pfad \\server\freigabe)'
+        $txtShareCredState.Text = ''
+        $btnShareCredRemove.IsEnabled = $false
+        return
+    }
+    $txtShareServer.Text = "\\$server"
+    $u = Get-ShareCredential $server
+    $btnShareCredRemove.IsEnabled = $null -ne $u
+    if ($null -ne $u) {
+        $txtShareCredState.Text = (T '✔ hinterlegt für Benutzer {0}') -f $u
+        $txtShareCredState.Foreground = [Windows.Media.Brushes]::ForestGreen
+        if (-not $txtShareUser.Text) { $txtShareUser.Text = $u }
+    } else {
+        $txtShareCredState.Text = T 'keine Anmeldeinformation hinterlegt (es gilt das angemeldete Konto)'
+        $txtShareCredState.Foreground = [Windows.Media.Brushes]::Gray
+    }
+}
+
+function Start-ShareCredentialSetup {
+    try {
+        $p = Get-ShareCredentialParams $txtBmsPath.Text $txtShareUser.Text
+        [void](Start-ConsoleScript $ShareCredScriptPath $p (T 'AutoPkg Share-Anmeldeinformation') $SetupWorkDir)
+    } catch { Show-Error $_; return }
+    Add-Log ("> cmdkey /add:$($p.Server) /user:$($p.UserName) /pass")
+    Set-Status (T 'Kennwort im Konsolenfenster eingeben – der Status wird beim Zurückwechseln aktualisiert.')
+}
+
+function Remove-ShareCredentialUi {
+    $server = Get-UncServer $txtBmsPath.Text
+    if (-not $server) { return }
+    if ((Show-Message ((T 'Windows-Anmeldeinformation für \\{0} entfernen?') -f $server) 'Question' 'YesNo') -ne 'Yes') { return }
+    if (Remove-ShareCredential $server) { Add-Log ("> cmdkey /delete:$server"); Set-Status (T 'Anmeldeinformation entfernt') }
+    else { Show-Message (T 'Die Anmeldeinformation konnte nicht entfernt werden.') 'Warning' }
+    Update-ShareCredState
+    Update-SetupStatus
+}
+
+# ---- GitLab repository
+
+function Get-GitLabRepoFromUi {
+    try { ConvertTo-GitLabRepo $txtGitLabUrl.Text } catch { Show-Error $_; $null }
+}
+
+function Update-GitLabState {
+    $repo = $null
+    try { $repo = ConvertTo-GitLabRepo $txtGitLabUrl.Text } catch { }
+    $ok = [bool]$repo
+    foreach ($b in $btnGitLabTest, $btnGitLabAdd, $btnGitLabRemove, $btnGitLabOpen) { $b.IsEnabled = $ok }
+    if (-not $repo) { $txtGitLabState.Text = T '(Projekt-URL eingeben)'; $txtGitLabState.Foreground = [Windows.Media.Brushes]::Gray; return }
+    $c = @(Get-GitLabCredentials $repo.Host)
+    if ($c) {
+        $txtGitLabState.Text = @($c | ForEach-Object { "✔ $($_.Target)  ($($_.User))" }) -join "`n"
+        $txtGitLabState.Foreground = [Windows.Media.Brushes]::ForestGreen
+    } else {
+        $txtGitLabState.Text = (T 'kein Token für {0} gespeichert') -f $repo.Host
+        $txtGitLabState.Foreground = [Windows.Media.Brushes]::Gray
+    }
+}
+
+function Test-GitLabTokenUi {
+    $repo = Get-GitLabRepoFromUi
+    if (-not $repo) { return }
+    if (-not $pwdGitLabToken.Password) { Show-Message (T 'Bitte das API-Token eingeben.'); return }
+    $Window.Cursor = [Windows.Input.Cursors]::Wait
+    try { $r = Test-GitLabToken $repo $pwdGitLabToken.Password } finally { $Window.Cursor = $null }
+    Show-Message $r.Message $(if ($r.Ok) { 'Information' } else { 'Warning' })
+}
+
+function Add-GitLabRepo {
+    $repo = Get-GitLabRepoFromUi
+    if (-not $repo) { return }
+    $token = $pwdGitLabToken.Password
+    $user = $txtGitLabUser.Text.Trim()
+    if (-not $user) { $user = 'oauth2' }
+    if (-not (Find-GitExe)) { Show-Message (T 'Git nicht gefunden – zuerst den PreReq-Installer ausführen.') 'Warning'; return }
+    if ($token) {
+        $helper = Get-GitCredentialHelper
+        if (-not $helper) {
+            $q = T "Git hat keinen Credential-Helper eingerichtet, das Token könnte nicht gespeichert werden.`n`nGit Credential Manager als Helper einrichten (git config --global credential.helper manager)?"
+            if ((Show-Message $q 'Question' 'YesNo') -ne 'Yes') { return }
+            $r = Invoke-Capture (Find-GitExe) @('config', '--global', 'credential.helper', 'manager') 15000
+            if ($r.ExitCode) { Show-Message ($r.Lines -join "`n") 'Error'; return }
+            Add-Log '> git config --global credential.helper manager'
+        }
+        try {
+            if ($chkGitLabPerRepo.IsChecked) {
+                Set-GitUseHttpPath $repo
+                Add-Log "> git config --global credential.https://$($repo.Host)/$($repo.Path).git.useHttpPath true"
+            }
+            Invoke-GitCredential approve $repo $user $token -PerRepo:([bool]$chkGitLabPerRepo.IsChecked)
+        } catch { Show-Error $_; return }
+        Add-Log ((T 'GitLab-Token für {0} gespeichert (Benutzer {1}).') -f $(if ($chkGitLabPerRepo.IsChecked) { "$($repo.Host)/$($repo.Path).git" } else { $repo.Host }), $user)
+        $pwdGitLabToken.Clear()
+    } elseif (-not @(Get-GitLabCredentials $repo.Host)) {
+        if ((Show-Message (T 'Kein Token eingegeben und keins gespeichert. Trotzdem hinzufügen (nur für öffentliche Projekte)?') 'Question' 'YesNo') -ne 'Yes') { return }
+    }
+    Update-GitLabState
+    [void](Start-AutoPkgAsync "repo-add $($repo.CloneUrl)" @('repo-add', $repo.CloneUrl) { Update-Repos; Update-Recipes })
+    Set-Status ((T 'GitLab-Repo wird hinzugefügt: {0}') -f $repo.CloneUrl)
+}
+
+function Remove-GitLabToken {
+    $repo = Get-GitLabRepoFromUi
+    if (-not $repo) { return }
+    if ((Show-Message ((T 'Gespeichertes Token für {0} entfernen? Danach funktioniert repo-update für dieses Repo nicht mehr.') -f $repo.Host) 'Question' 'YesNo') -ne 'Yes') { return }
+    $user = $txtGitLabUser.Text.Trim()
+    try {
+        Invoke-GitCredential reject $repo $user $null -PerRepo:([bool]$chkGitLabPerRepo.IsChecked)
+    } catch { Show-Error $_ }
+    Update-GitLabState
+    Set-Status (T 'Token entfernt')
+}
+
+# ---- Sysinternals Autologon
+
+function Update-AutologonState {
+    $a = Get-AutologonStatus
+    if ($a.Enabled) {
+        $txtAutologonState.Text = (T '✔ aktiv – meldet {0} automatisch an') -f $a.User
+        $txtAutologonState.Foreground = [Windows.Media.Brushes]::ForestGreen
+    } else {
+        $txtAutologonState.Text = T 'nicht aktiv'
+        $txtAutologonState.Foreground = [Windows.Media.Brushes]::Gray
+    }
+}
+
+function Start-AutologonUi {
+    $q = (T "Autologon wird von Microsoft geladen ({0}), die Signatur geprüft und mit Administratorrechten gestartet.`n`nIm Autologon-Fenster Benutzer, Domäne und Kennwort eingeben und »Enable« klicken (»Disable« schaltet es wieder aus). Beim ersten Start fragt Autologon nach den Lizenzbedingungen.`n`nFortfahren?") -f $AutologonUrl
+    if ((Show-Message $q 'Question' 'YesNo') -ne 'Yes') { return }
+    $Window.Cursor = [Windows.Input.Cursors]::Wait
+    try { $exe = Save-Autologon } catch { $Window.Cursor = $null; Show-Message ((T 'Download fehlgeschlagen:') + "`n$($_.Exception.Message)") 'Error'; return }
+    $Window.Cursor = $null
+    try { Start-Process -FilePath $exe -Verb RunAs -WorkingDirectory (Split-Path $exe) } catch { Show-Error $_; return }
+    Add-Log ((T 'Autologon gestartet: {0}') -f $exe)
+    Set-Status (T 'Autologon-Fenster geöffnet – danach »Status prüfen« klicken.')
+}
+
+function Test-ShareAccessUi {
+    $path = $txtBmsPath.Text.Trim()
+    if (-not (Get-UncServer $path)) { return }
+    $Window.Cursor = [Windows.Input.Cursors]::Wait
+    try { $ok = Test-ShareAccess $path } finally { $Window.Cursor = $null }
+    if ($ok) { Show-Message ((T 'Zugriff auf {0} ist OK.') -f $path) }
+    elseif ($null -eq $ok) { Show-Message ((T 'Keine Antwort von {0} innerhalb von 15 Sekunden.') -f $path) 'Warning' }
+    else { Show-Message ((T 'Kein Zugriff auf {0}. Anmeldeinformation, Freigabe- und NTFS-Rechte prüfen.') -f $path) 'Warning' }
 }
 
 # ------------------------------------------------------------------ repos
@@ -566,7 +794,7 @@ function Update-Recipes {
         $list = @()
         try { $list = @(Get-Recipes $s) } catch { Add-Log ((T 'Rezepte einlesen: {0}') -f $_.Exception.Message) }
         $script:RunKeyIndex = Get-RunKeyIndex $list
-        foreach ($e in @(Get-RecipeList)) {
+        foreach ($e in @(Get-RecipeList $script:ActiveJob)) {
             if ($script:RunKeyIndex.ContainsKey($e)) { foreach ($r in $script:RunKeyIndex[$e]) { $r.Selected = $true } }
         }
         $script:RecipeRows.Clear()
@@ -583,7 +811,7 @@ function Update-Recipes {
 }
 
 function Save-RunListFromGrid {
-    $old = @(Get-RecipeList)
+    $old = @(Get-RecipeList $script:ActiveJob)
     $result = New-Object Collections.Generic.List[string]
     $handled = New-Object 'Collections.Generic.HashSet[object]'
     foreach ($e in $old) {
@@ -599,13 +827,108 @@ function Save-RunListFromGrid {
     foreach ($r in $script:RecipeRows) {
         if ($r.Selected -and -not $handled.Contains($r) -and -not $result.Contains($r.RunKey)) { $result.Add($r.RunKey) }
     }
-    Save-RecipeList $result.ToArray()
+    Save-RecipeList $result.ToArray() $script:ActiveJob
     Update-RunListInfo
 }
 
 function Update-RunListInfo {
-    $n = @(Get-RecipeList).Count
-    $txtRunList.Text = (T 'Run-Liste: {0} Rezept(e)  –  {1}') -f $n, $RecipeListPath
+    $n = @(Get-RecipeList $script:ActiveJob).Count
+    if ($script:ActiveJob) {
+        $txtRunList.Text = (T 'Job-Liste »{0}«: {1} Rezept(e)  –  {2}') -f $script:ActiveJob, $n, (Get-JobPath $script:ActiveJob)
+        $btnRunNow.Content = T '▶ Job-Liste jetzt ausführen'
+    } else {
+        $txtRunList.Text = (T 'Run-Liste: {0} Rezept(e)  –  {1}') -f $n, $RecipeListPath
+        $btnRunNow.Content = T '▶ Run-Liste jetzt ausführen'
+    }
+    $txtJobInfo.Text = (T '{0} Rezept(e) angehakt') -f $n
+    $btnJobDelete.IsEnabled = [bool]$script:ActiveJob
+}
+
+# ---- job lists
+
+$script:ActiveJob = ''
+$script:LoadingJobs = $false
+
+function Update-JobCombos([string]$scheduleJob) {
+    $jobs = @(Get-JobNames)
+    if ($script:ActiveJob -and $jobs -notcontains $script:ActiveJob) { $script:ActiveJob = '' }
+    if ($PSBoundParameters.ContainsKey('scheduleJob') -eq $false) {
+        $scheduleJob = if ($cmbScheduleJob.SelectedItem) { [string](Get-ComboTag $cmbScheduleJob) } else { [string]$script:Settings.ScheduleJob }
+    }
+    $items = @(, @('(Run-Liste)', '')) + @($jobs | ForEach-Object { , @($_, $_) })
+    $script:LoadingJobs = $true
+    try {
+        Get-Combo $cmbJobList $items $script:ActiveJob
+        # a job list that no longer exists stays visible in the schedule (marked), so nothing changes silently
+        $sItems = $items
+        if ($scheduleJob -and $jobs -notcontains $scheduleJob) { $sItems += , @(((T '{0} (fehlt)') -f $scheduleJob), $scheduleJob) }
+        Get-Combo $cmbScheduleJob $sItems $scheduleJob
+    } finally { $script:LoadingJobs = $false }
+}
+
+# Shows the given list in the "Run" column
+function Set-ActiveJob([string]$name) {
+    $script:ActiveJob = $name
+    $script:LoadingRecipes = $true
+    try {
+        foreach ($r in $script:RecipeRows) { $r.Selected = $false }
+        foreach ($e in @(Get-RecipeList $name)) {
+            if ($script:RunKeyIndex -and $script:RunKeyIndex.ContainsKey($e)) { foreach ($r in $script:RunKeyIndex[$e]) { $r.Selected = $true } }
+        }
+    } finally { $script:LoadingRecipes = $false }
+    Update-RecipeFilter
+    Update-RunListInfo
+}
+
+# Small modal input dialog; $null = cancelled
+function Show-InputDialog([string]$title, [string]$prompt, [string]$default) {
+    if ($SmokeTest) { return $null }
+    $w = New-Object Windows.Window
+    $w.Title = $title; $w.SizeToContent = 'WidthAndHeight'; $w.ResizeMode = 'NoResize'; $w.ShowInTaskbar = $false
+    $w.Owner = $Window; $w.WindowStartupLocation = 'CenterOwner'
+    $sp = New-Object Windows.Controls.StackPanel; $sp.Margin = '14'
+    $lbl = New-Object Windows.Controls.TextBlock; $lbl.Text = $prompt
+    $tx = New-Object Windows.Controls.TextBox; $tx.Text = $default; $tx.Width = 340; $tx.Margin = '0,6,0,12'; $tx.Padding = '2'
+    $bp = New-Object Windows.Controls.StackPanel; $bp.Orientation = 'Horizontal'; $bp.HorizontalAlignment = 'Right'
+    $ok = New-Object Windows.Controls.Button; $ok.Content = T 'OK'; $ok.IsDefault = $true; $ok.MinWidth = 80; $ok.Margin = '0,0,6,0'; $ok.Padding = '8,2'
+    $cancel = New-Object Windows.Controls.Button; $cancel.Content = T 'Abbrechen'; $cancel.IsCancel = $true; $cancel.MinWidth = 80; $cancel.Padding = '8,2'
+    $ok.Add_Click({ $w.DialogResult = $true }.GetNewClosure())
+    [void]$bp.Children.Add($ok); [void]$bp.Children.Add($cancel)
+    [void]$sp.Children.Add($lbl); [void]$sp.Children.Add($tx); [void]$sp.Children.Add($bp)
+    $w.Content = $sp
+    $w.Add_Loaded({ [void]$tx.Focus(); $tx.SelectAll() }.GetNewClosure())
+    if ($w.ShowDialog()) { $tx.Text } else { $null }
+}
+
+function Save-JobListAs([string]$name) {
+    if (-not $PSBoundParameters.ContainsKey('name')) {
+        $name = Show-InputDialog (T 'Auswahl als Job-Liste speichern') (T 'Name der Job-Liste (z. B. »Browser« oder »Wöchentlich«):') $script:ActiveJob
+        if ($null -eq $name) { return }
+    }
+    $name = $name.Trim()
+    if (-not (Test-JobName $name)) { Show-Message ((T 'Ungültiger Name für eine Job-Liste: »{0}« (Buchstaben, Ziffern, Leerzeichen, . _ - ( ), max. 60 Zeichen)') -f $name) 'Warning'; return }
+    if ($name -ne $script:ActiveJob -and (Test-JobList $name)) {
+        if ((Show-Message ((T 'Job-Liste »{0}« gibt es schon. Überschreiben?') -f $name) 'Question' 'YesNo') -ne 'Yes') { return }
+    }
+    $items = @(Get-RecipeList $script:ActiveJob)
+    Save-RecipeList $items $name
+    $script:ActiveJob = $name
+    Update-JobCombos
+    Update-RunListInfo
+    Add-Log ((T 'Job-Liste »{0}« gespeichert ({1} Rezepte): {2}') -f $name, $items.Count, (Get-JobPath $name))
+    Set-Status ((T 'Job-Liste »{0}« gespeichert – im Tab »Zeitplan« auswählbar') -f $name)
+}
+
+function Remove-ActiveJobList {
+    $name = $script:ActiveJob
+    if (-not $name) { Show-Message (T 'Die Run-Liste kann nicht gelöscht werden.'); return }
+    $q = (T 'Job-Liste »{0}« löschen?') -f $name
+    if ($script:Settings.ScheduleJob -eq $name) { $q += "`n`n" + (T 'Sie ist im Zeitplan ausgewählt. Die geplante Aufgabe meldet dann einen Fehler, bis eine andere Liste gewählt ist.') }
+    if ((Show-Message $q 'Question' 'YesNo') -ne 'Yes') { return }
+    Remove-JobList $name
+    Set-ActiveJob ''
+    Update-JobCombos
+    Add-Log ((T 'Job-Liste »{0}« gelöscht') -f $name)
 }
 
 function Update-RecipeFilter {
@@ -650,7 +973,55 @@ function New-OverridesForSelection {
     $fmt = @()
     if ($script:Settings.OverrideFormat) { $fmt = @('--format', $script:Settings.OverrideFormat) }
     $steps = @($sel | ForEach-Object { @{ Title = "make-override $($_.Name)"; Args = @('make-override') + $fmt + @($_.Identifier) } })
-    Start-AutoPkgSequence $steps { param($failed) Update-Recipes; if ($failed) { Set-Status ((T '{0} Override(s) fehlgeschlagen – siehe Ausgabe') -f $failed) } }
+    $script:NewOverrideParents = @($sel | ForEach-Object { $_.Identifier })
+    Start-AutoPkgSequence $steps {
+        param($failed)
+        Update-Recipes
+        if ($script:Settings.OverrideCopyFolder) {
+            $ids = $script:NewOverrideParents
+            $ov = @($script:RecipeRows | Where-Object { $_.IsOverride -and $ids -contains $_.ParentRecipe })
+            if ($ov) { Sync-OverrideFolders $ov }
+        }
+        if ($failed) { Set-Status ((T '{0} Override(s) fehlgeschlagen – siehe Ausgabe') -f $failed) }
+    }
+}
+
+# Copies/updates the support files of the parent recipe folder into the override folder
+function Sync-OverrideFolders($overrides) {
+    $s = $script:Settings
+    $ovDirs = @(Get-OverrideDirs $s)
+    $byId = @{}
+    foreach ($r in $script:RecipeRows) {
+        if (-not $r.IsOverride -and $r.Identifier -and -not $byId.ContainsKey($r.Identifier)) { $byId[$r.Identifier] = $r }
+    }
+    $lines = @()
+    $moved = $false
+    $n = 0
+    foreach ($o in @($overrides)) {
+        $parent = if ($o.ParentRecipe) { $byId[$o.ParentRecipe] }
+        if (-not $parent) { $lines += (T '{0}: Eltern-Rezept {1} nicht gefunden') -f $o.Name, $o.ParentRecipe; continue }
+        try { $res = Sync-OverrideFolder $s $o.Path $parent.Path $ovDirs $null }
+        catch { $lines += "$($o.Name): $($_.Exception.Message)"; continue }
+        if ($res.Moved) { $moved = $true }
+        if ($res.TargetDir) { $n++ }
+        $lines += Format-OverrideSyncResult $res $o.Name
+    }
+    Add-Log (@(T 'Override-Ordner:') + @($lines | ForEach-Object { "  $_" }))
+    if ($moved) { Update-Recipes }
+    Set-Status ((T 'Override-Ordner aktualisiert: {0} von {1} – Details in der Ausgabe') -f $n, @($overrides).Count)
+}
+
+function Sync-OverrideFoldersForSelection {
+    $sel = @(Get-SelectedRecipes)
+    if (-not $sel) { return }
+    # a selected parent recipe stands for its override(s)
+    $ov = @($sel | ForEach-Object {
+        $r = $_
+        if ($r.IsOverride) { $r }
+        elseif ($r.Identifier) { $script:RecipeRows | Where-Object { $_.IsOverride -and $_.ParentRecipe -eq $r.Identifier } }
+    } | Select-Object -Unique)
+    if (-not $ov) { Show-Message (T 'Bitte Override(s) markieren (oder Rezepte, die schon ein Override haben).'); return }
+    Sync-OverrideFolders $ov
 }
 
 function Invoke-TrustCommand([string]$verb) {
@@ -735,6 +1106,9 @@ function Update-ScheduleState {
         $next = if ($i.NextRun) { $i.NextRun.ToString('yyyy-MM-dd HH:mm') } else { '–' }
         $last = if ($i.LastRun -and $i.LastRun.Year -gt 2000) { $i.LastRun.ToString('yyyy-MM-dd HH:mm') + (" (0x{0:X})" -f $i.LastResult) } else { '–' }
         $txtScheduleState.Text = (T "Aufgabe »{0}«: {1}`r`nNächster Lauf: {2}`r`nLetzter Lauf:  {3}") -f $TaskName, $i.State, $next, $last
+        $list = if ($i.Job) { (T 'Job-Liste »{0}«') -f $i.Job } else { T 'Run-Liste' }
+        $txtScheduleState.Text += "`r`n" + ((T 'Liste:         {0}') -f $list)
+        if ($i.Job -and -not (Test-JobList $i.Job)) { $txtScheduleState.Text += '  ' + (T '– fehlt! Bitte eine andere Liste wählen und den Zeitplan aktualisieren.') }
     } catch { $txtScheduleState.Text = (T 'Aufgabenplanung nicht abfragbar: {0}') -f $_.Exception.Message }
 }
 
@@ -761,12 +1135,37 @@ $btnLinkPrereq.Add_Click({ $tabs.SelectedItem = $tabSetup })
 
 # Setup
 $btnPrereqRun.Add_Click({ Start-PreReqInstaller })
+$btnAutoPkgShell.Add_Click({ try { Start-AutoPkgShell $script:Settings; Set-Status (T 'AutoPkg Shell geöffnet') } catch { Show-Error $_ } })
 $btnPrereqView.Add_Click({ Start-Process $PreReqScriptPage })
 $btnPrereqDir.Add_Click({ $d = Join-Path $SetupWorkDir 'prereq'; New-Item -ItemType Directory -Force $d | Out-Null; Open-Path $d })
-$btnSetupRefresh.Add_Click({ Update-SetupStatus; Set-Status (T 'Status aktualisiert') })
+$btnSetupRefresh.Add_Click({ Update-SetupStatus; Update-ReqInfo; Update-ShareCredState; Set-Status (T 'Status aktualisiert') })
 $btnBmsApply.Add_Click({ Start-BmsSetup 'Write' })
 $btnBmsModule.Add_Click({ Start-BmsSetup 'ModuleOnly' })
 $btnBmsReload.Add_Click({ Show-BmsSettings; Update-SetupStatus; Update-ConfigGrid })
+$btnJumpPrereq.Add_Click({ Show-SetupSection $grpSetupPrereq })
+$btnJumpStatus.Add_Click({ Show-SetupSection $grpSetupStatus })
+$btnJumpPython.Add_Click({ Show-SetupSection $grpSetupPython })
+$btnJumpBms.Add_Click({ Show-SetupSection $grpSetupBms })
+$btnJumpGitLab.Add_Click({ Show-SetupSection $grpSetupGitLab })
+$btnJumpAutologon.Add_Click({ Show-SetupSection $grpSetupAutologon })
+$txtGitLabUrl.Add_TextChanged({ Update-GitLabState })
+$btnGitLabTest.Add_Click({ Test-GitLabTokenUi })
+$btnGitLabAdd.Add_Click({ Add-GitLabRepo })
+$btnGitLabRemove.Add_Click({ Remove-GitLabToken })
+$btnGitLabOpen.Add_Click({ $r = Get-GitLabRepoFromUi; if ($r) { Start-Process $r.WebUrl } })
+$btnAutologonRun.Add_Click({ Start-AutologonUi })
+$btnAutologonRefresh.Add_Click({ Update-AutologonState; Update-SetupStatus })
+$btnAutologonPage.Add_Click({ Start-Process $AutologonPage })
+$btnReqRun.Add_Click({ Start-ReqInstall })
+$btnReqView.Add_Click({ if ($script:ReqFile) { Open-File $script:ReqFile } else { Start-Process $ReqFilePage } })
+$btnReqCopy.Add_Click({ [Windows.Clipboard]::SetText($txtReqCommands.Text); Set-Status (T 'Befehle in die Zwischenablage kopiert') })
+$txtBmsPath.Add_TextChanged({ Update-ShareCredState })
+$btnShareCredSave.Add_Click({ Start-ShareCredentialSetup })
+$btnShareCredRemove.Add_Click({ Remove-ShareCredentialUi })
+$btnShareTest.Add_Click({ Test-ShareAccessUi })
+$btnShareCredManager.Add_Click({ Start-Process control.exe -ArgumentList '/name Microsoft.CredentialManager' })
+# back from a console window (credential, pip): refresh the cheap states
+$Window.Add_Activated({ if ($tabs.SelectedItem -eq $tabSetup) { Update-ShareCredState; Update-AutologonState } })
 $btnBmsScript.Add_Click({ if (Test-Path $BmsScriptPath) { Start-Process notepad.exe -ArgumentList "`"$BmsScriptPath`"" } else { Show-Message ((T 'Nicht gefunden:') + "`n$BmsScriptPath") 'Warning' } })
 
 function Select-File([string]$filter, [string]$current) {
@@ -829,6 +1228,8 @@ $chkHideOverridden.Add_Click({ Update-RecipeFilter })
 $btnRecipesReload.Add_Click({ Update-Recipes; Set-Status ((T '{0} Rezepte eingelesen') -f $script:RecipeRows.Count) })
 $btnMakeOverride.Add_Click({ New-OverridesForSelection })
 $ctxOverride.Add_Click({ New-OverridesForSelection })
+$btnSyncOverride.Add_Click({ Sync-OverrideFoldersForSelection })
+$ctxSyncOverride.Add_Click({ Sync-OverrideFoldersForSelection })
 $btnRunSelected.Add_Click({ $sel = @(Get-SelectedRecipes); if ($sel) { Start-RunProcess @($sel | ForEach-Object { $_.RunKey }) -Adhoc } })
 $ctxRun.Add_Click({ $sel = @(Get-SelectedRecipes); if ($sel) { Start-RunProcess @($sel | ForEach-Object { $_.RunKey }) -Adhoc } })
 $btnRecipeInfo.Add_Click({ $sel = @(Get-SelectedRecipes); if ($sel) { [void](Start-AutoPkgAsync "info $($sel[0].Name)" @('info', $sel[0].RunKey) $null) } })
@@ -851,6 +1252,9 @@ function Set-RecipesSelected([bool]$value) {
     try { foreach ($r in $sel) { $r.Selected = $value } } finally { $script:LoadingRecipes = $false }
     Save-RunListFromGrid
 }
+$cmbJobList.Add_SelectionChanged({ if (-not $script:LoadingJobs) { Set-ActiveJob ([string](Get-ComboTag $cmbJobList)) } })
+$btnJobSaveAs.Add_Click({ Save-JobListAs })
+$btnJobDelete.Add_Click({ Remove-ActiveJobList })
 $ctxAddToList.Add_Click({ Set-RecipesSelected $true })
 $ctxRemoveFromList.Add_Click({ Set-RecipesSelected $false })
 $btnRecipeEditor.Add_Click({ $sel = @(Get-SelectedRecipes); if ($sel) { Open-InRecipeEditor $sel[0].Path } })
@@ -910,7 +1314,7 @@ $btnConfigOpen.Add_Click({ Open-File (Get-ConfigPath $script:Settings) })
 
 # Run / output
 $btnRunNow.Add_Click({
-    if (-not @(Get-RecipeList).Count) { Show-Message (T 'Die Run-Liste ist leer. Im Tab »Rezepte« die gewünschten Rezepte in der Spalte »Run« anhaken.'); return }
+    if (-not @(Get-RecipeList $script:ActiveJob).Count) { Show-Message (T 'Die Run-Liste ist leer. Im Tab »Rezepte« die gewünschten Rezepte in der Spalte »Run« anhaken.'); return }
     Start-RunProcess
 })
 $btnCancel.Add_Click({ Stop-Runner })
@@ -949,6 +1353,12 @@ $Window.Add_Loaded({
     Update-RunListInfo
     Update-ConfigGrid
     Show-BmsSettings
+    Update-ShareCredState
+    if (-not $txtShareUser.Text) { $txtShareUser.Text = $txtBmsUser.Text }
+    Update-ReqInfo
+    $txtGitLabUser.Text = 'oauth2'
+    Update-GitLabState
+    Update-AutologonState
     Update-SetupStatus
     # AutoPkg not installed yet -> show the Setup tab right away
     if ($script:Settings.AutoPkgScript -and -not (Test-Path $script:Settings.AutoPkgScript)) { $tabs.SelectedItem = $tabSetup }
@@ -976,6 +1386,25 @@ $Window.Add_Loaded({
                 $ff.Selected = $false
                 [Console]::WriteLine("SMOKE runlist-toggle-off=$((Get-RecipeList) -join ',')")
             }
+            $selTab = $tabs.SelectedItem
+            Show-SetupSection $grpSetupBms
+            [Console]::WriteLine("SMOKE jump-bms=$([int]$svSetup.VerticalOffset) jump-btn=$($btnJumpBms.Content) bms-header=$($grpSetupBms.Header)")
+            $tabs.SelectedItem = $selTab
+            [Console]::WriteLine("SMOKE req-source=$($txtReqSource.Text) req-cmd=$($txtReqCommands.Text -replace "`r`n", ' | ') req-btn=$($btnReqRun.Content)")
+            [Console]::WriteLine("SMOKE share-server=$($txtShareServer.Text) share-user=$($txtShareUser.Text) share-state=$($txtShareCredState.Text) share-btn=$($btnShareCredSave.Content)|$($btnShareCredSave.IsEnabled)")
+            [Console]::WriteLine("SMOKE gitlab-state=$($txtGitLabState.Text) gitlab-btn=$($btnGitLabAdd.Content)|$($btnGitLabAdd.IsEnabled) gitlab-user=$($txtGitLabUser.Text) autologon-btn=$($btnAutologonRun.Content) autologon-state=$($txtAutologonState.Text)")
+            $txtGitLabUrl.Text = 'https://gitlab.example.test/grp/sub/autopkg-recipes/-/tree/main'
+            [Console]::WriteLine("SMOKE gitlab-url-btn=$($btnGitLabAdd.IsEnabled) gitlab-url-state=$($txtGitLabState.Text)")
+            $txtGitLabUrl.Text = ''
+            [Console]::WriteLine("SMOKE jobs=$(@($cmbJobList.Items | ForEach-Object { "$($_.Content)=$($_.Tag)" }) -join ',') sched-jobs=$(@($cmbScheduleJob.Items | ForEach-Object { $_.Content }) -join ',') sched-sel=$($cmbScheduleJob.SelectedItem.Content)")
+            $cmbJobList.SelectedIndex = 1
+            [Console]::WriteLine("SMOKE job-active=$($script:ActiveJob) job-selected=$(@($script:RecipeRows | Where-Object Selected | ForEach-Object { $_.RunKey }) -join ',') job-info=$($txtRunList.Text) run-btn=$($btnRunNow.Content) job-del=$($btnJobDelete.IsEnabled)")
+            $sz = $script:RecipeRows | Where-Object { $_.Name -eq 'Firefox.download' -and -not $_.IsOverride }
+            if ($sz) { $sz.Selected = $true }
+            [Console]::WriteLine("SMOKE job-file=$((Get-RecipeList 'Browser') -join ',') runlist-unchanged=$(@(Get-RecipeList).Count)")
+            $cmbJobList.SelectedIndex = 0
+            [Console]::WriteLine("SMOKE job-back=$($script:ActiveJob)|$(@($script:RecipeRows | Where-Object Selected).Count) run-btn0=$($btnRunNow.Content)")
+            [Console]::WriteLine("SMOKE ov-copy=$($chkOverrideCopyFolder.IsChecked) ov-sync=$($btnSyncOverride.Content) ov-ctx=$($ctxSyncOverride.Header)")
             [Console]::WriteLine("SMOKE title=$($Window.Title) editor=$($script:RecipeEditor) editor-btn=$($btnRecipeEditor.Content)|$($btnRecipeEditor.IsEnabled) editor-ctx=$($ctxRecipeEditor.Header)")
             # asynchronous: search, then ad-hoc run, then close
             $script:SmokeStep = 0
@@ -993,8 +1422,14 @@ $Window.Add_Loaded({
                         $c = Read-AutoPkgConfig $script:Settings
                         [Console]::WriteLine("SMOKE config-saved=$($c.PSObject.Properties.Name -join ',') searchdirs=$(@($c.RECIPE_SEARCH_DIRS).Count) flag=$($c.SOME_FLAG)")
                         if ($env:WIZARD_SMOKE_PNG) {
-                            for ($i = 0; $i -lt $tabs.Items.Count; $i++) {
+                            # one picture per tab, plus the Setup tab scrolled to the BMS section and to the Python section
+                            $shots = @(0..($tabs.Items.Count - 1) | ForEach-Object { @{ Tab = $_; Name = "tab$_"; Section = $null } })
+                            $si = $tabs.Items.IndexOf($tabSetup)
+                            $shots += @{ Tab = $si; Name = 'setup-python'; Section = $grpSetupPython }, @{ Tab = $si; Name = 'setup-bms'; Section = $grpSetupBms }, @{ Tab = $si; Name = 'setup-gitlab'; Section = $grpSetupGitLab }
+                            foreach ($shot in $shots) {
+                                $i = $shot.Tab
                                 $tabs.SelectedIndex = $i
+                                if ($shot.Section) { Show-SetupSection $shot.Section } elseif ($i -eq $si) { $svSetup.ScrollToTop() }
                                 $Window.UpdateLayout()
                                 for ($k = 0; $k -lt 3; $k++) {
                                     $frame = New-Object Windows.Threading.DispatcherFrame
@@ -1005,7 +1440,7 @@ $Window.Add_Loaded({
                                 $bmp.Render($Window)
                                 $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder
                                 $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-                                $fs = [IO.File]::Create((Join-Path $env:WIZARD_SMOKE_PNG "tab$i.png"))
+                                $fs = [IO.File]::Create((Join-Path $env:WIZARD_SMOKE_PNG "$($shot.Name).png"))
                                 try { $enc.Save($fs) } finally { $fs.Dispose() }
                             }
                         }

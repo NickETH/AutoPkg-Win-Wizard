@@ -12,9 +12,11 @@ if (-not ('AutoPkgWinWizard.RecipeScanner' -as [type])) {
 # PS 5.1: otherwise ConvertTo-Json serializes PSObject-wrapped arrays as {"value":[...],"Count":n}
 Remove-TypeData System.Array -ErrorAction SilentlyContinue
 
+$AppVersion    = '1.0.4'                 # raise the 3rd digit with every change (also in the header of AutoPkgWinWizard.ps1)
 $AppTitle      = 'AutoPkg Win Wizard'
 $SettingsPath  = Join-Path $DataDir 'settings.json'
 $RecipeListPath = Join-Path $DataDir 'recipe_list.txt'
+$JobDir        = Join-Path $DataDir 'jobs'
 $LastRunPath   = Join-Path $DataDir 'last-run.json'
 $LogDir        = Join-Path $DataDir 'logs'
 $RepoCachePath = Join-Path $DataDir 'repo-cache.json'
@@ -53,10 +55,12 @@ function Get-DefaultSettings {
         Verbosity           = 1
         ExtraRunArgs        = ''
         OverrideFormat      = ''                # '' (AutoPkg default) | yaml | plist
+        OverrideCopyFolder  = $true             # make-override: copy the support files of the recipe folder
         ScheduleMode        = 'Daily'           # Daily | Weekly | Hours
         ScheduleTime        = '06:00'
         ScheduleDay         = 'Monday'
         ScheduleHours       = 6
+        ScheduleJob         = ''                # '' = run list, otherwise name of a job list
         NotifyOnNew         = $true
         NotifyOnFailure     = $true
         MailEnabled         = $false
@@ -119,16 +123,43 @@ function Unprotect-Secret([string]$enc) {
 
 # ------------------------------------------------------------------ recipe list
 
-function Get-RecipeList {
-    if (-not (Test-Path $RecipeListPath)) { return @() }
-    @([IO.File]::ReadAllLines($RecipeListPath) | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+# The run list (recipe_list.txt) is the default list. Job lists are further named lists
+# in <DataDir>\jobs\<name>.txt with the same format; -Job <name> runs one of them.
+
+function Test-JobName([string]$name) {
+    $name -match '^\w[\w .()-]{0,59}$' -and $name -notmatch '[. ]$'
 }
 
-function Save-RecipeList([string[]]$items) {
-    New-Item -ItemType Directory -Force $DataDir | Out-Null
+function Get-JobPath([string]$name) {
+    if (-not $name) { return $RecipeListPath }
+    if (-not (Test-JobName $name)) { throw ((T 'Ungültiger Name für eine Job-Liste: »{0}« (Buchstaben, Ziffern, Leerzeichen, . _ - ( ), max. 60 Zeichen)') -f $name) }
+    Join-Path $JobDir "$name.txt"
+}
+
+function Get-JobNames {
+    @(Get-ChildItem -LiteralPath $JobDir -Filter '*.txt' -File -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.BaseName } | Where-Object { Test-JobName $_ } | Sort-Object)
+}
+
+function Test-JobList([string]$name) { (-not $name) -or (Test-Path -LiteralPath (Get-JobPath $name)) }
+
+function Get-RecipeList([string]$Job) {
+    $path = Get-JobPath $Job
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    @([IO.File]::ReadAllLines($path) | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+}
+
+function Save-RecipeList([string[]]$items, [string]$Job) {
+    $path = Get-JobPath $Job
+    New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
     $unique = New-Object Collections.Generic.List[string]
     foreach ($i in $items) { if ($i -and -not $unique.Contains($i)) { $unique.Add($i) } }
-    [IO.File]::WriteAllLines($RecipeListPath, [string[]]$unique, (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllLines($path, [string[]]$unique, (New-Object Text.UTF8Encoding $false))
+}
+
+function Remove-JobList([string]$name) {
+    if (-not $name) { throw (T 'Die Run-Liste kann nicht gelöscht werden.') }
+    Remove-Item -LiteralPath (Get-JobPath $name) -Force -ErrorAction SilentlyContinue
 }
 
 # ------------------------------------------------------------------ calling autopkg
@@ -255,6 +286,88 @@ function Get-AvailableRepos([switch]$Refresh) {
 
 # ------------------------------------------------------------------ recipes
 
+# Override folders (host paths); the first one is where "make-override" writes
+function Get-OverrideDirs($s, $cfg) {
+    if (-not $cfg) { $cfg = Read-AutoPkgConfig $s }
+    $ovDirs = @()
+    if ($cfg.PSObject.Properties['RECIPE_OVERRIDE_DIRS'] -and $cfg.RECIPE_OVERRIDE_DIRS) { $ovDirs = @($cfg.RECIPE_OVERRIDE_DIRS) }
+    else { $ovDirs = @((Join-Path $env:APPDATA 'AutoPkg\RecipeOverrides')) }
+    @($ovDirs | Where-Object { $_ } | ForEach-Object { ConvertTo-HostPath $s $_ })
+}
+
+function Test-SamePath([string]$a, [string]$b) {
+    if (-not $a -or -not $b) { return $false }
+    [IO.Path]::GetFullPath($a).TrimEnd('\') -eq [IO.Path]::GetFullPath($b).TrimEnd('\')
+}
+
+<#
+    Copies the folder of the parent recipe (support files such as transforms, scripts, configs)
+    into a subfolder of the override folder and moves the override there, so that %RECIPE_DIR%
+    of the override points to the same files. AutoPkg finds overrides one folder deep.
+    Existing files are only replaced when the source is newer (local changes stay).
+    Recipe files of the source folder are not copied (they would show up as overrides).
+#>
+function Sync-OverrideFolder($s, [string]$overridePath, [string]$parentPath, [string[]]$overrideDirs, [string[]]$repoDirs) {
+    $res = [pscustomobject]@{ OverridePath = $overridePath; TargetDir = ''; Added = 0; Updated = 0; Unchanged = 0; Moved = $false; Message = '' }
+    if (-not $overrideDirs) { $overrideDirs = @(Get-OverrideDirs $s) }
+    if ($null -eq $repoDirs) {
+        $repoDirs = @(Get-InstalledRepos $s | ForEach-Object { $_.HostPath })
+        $cfg = Read-AutoPkgConfig $s
+        if ($cfg.PSObject.Properties['RECIPE_SEARCH_DIRS']) { $repoDirs += @($cfg.RECIPE_SEARCH_DIRS | Where-Object { $_ -and $_ -ne '.' } | ForEach-Object { ConvertTo-HostPath $s $_ }) }
+    }
+    if (-not (Test-Path -LiteralPath $overridePath)) { $res.Message = (T 'Override nicht gefunden: {0}') -f $overridePath; return $res }
+    if (-not $parentPath -or -not (Test-Path -LiteralPath $parentPath)) { $res.Message = (T 'Eltern-Rezept nicht gefunden: {0}') -f $parentPath; return $res }
+
+    $srcDir = Split-Path $parentPath
+    foreach ($d in @($repoDirs) + @($overrideDirs)) {
+        if (Test-SamePath $srcDir $d) { $res.Message = (T 'Rezept liegt direkt im Repo-Ordner – nichts zu kopieren.'); return $res }
+    }
+    $ovDir = Split-Path $overridePath
+    $ovRoot = @($overrideDirs | Where-Object { (Test-SamePath $ovDir $_) -or $ovDir.StartsWith([IO.Path]::GetFullPath($_).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1
+    if (-not $ovRoot) { $ovRoot = $ovDir }
+    # Override directly in the override folder -> own subfolder named like the recipe folder
+    $target = if (Test-SamePath $ovDir $ovRoot) { Join-Path $ovRoot (Split-Path $srcDir -Leaf) } else { $ovDir }
+    $res.TargetDir = $target
+    New-Item -ItemType Directory -Force $target | Out-Null
+
+    $srcFull = [IO.Path]::GetFullPath($srcDir).TrimEnd('\')
+    $stack = New-Object Collections.Stack
+    $stack.Push($srcFull)
+    while ($stack.Count) {
+        $dir = $stack.Pop()
+        foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            if ($item.Name.StartsWith('.')) { continue }   # .git, .github, ...
+            if ($item.PSIsContainer) { $stack.Push($item.FullName); continue }
+            if ([AutoPkgWinWizard.RecipeScanner]::IsRecipeFile($item.FullName)) { continue }
+            $rel = $item.FullName.Substring($srcFull.Length + 1)
+            $dst = Join-Path $target $rel
+            $old = Get-Item -LiteralPath $dst -ErrorAction SilentlyContinue
+            if ($old -and $old.LastWriteTimeUtc -ge $item.LastWriteTimeUtc) { $res.Unchanged++; continue }
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Copy-Item -LiteralPath $item.FullName -Destination $dst -Force
+            if ($old) { $res.Updated++ } else { $res.Added++ }
+        }
+    }
+
+    if (-not (Test-SamePath $ovDir $target)) {
+        $newPath = Join-Path $target (Split-Path $overridePath -Leaf)
+        if (Test-Path -LiteralPath $newPath) {
+            $res.Message = (T 'Im Zielordner gibt es schon {0} – Override bleibt, wo es ist.') -f $newPath
+        } else {
+            Move-Item -LiteralPath $overridePath -Destination $newPath
+            $res.OverridePath = $newPath
+            $res.Moved = $true
+        }
+    }
+    $res
+}
+
+function Format-OverrideSyncResult($r, [string]$name) {
+    $t = if ($r.TargetDir) { (T '{0}: {1} neu, {2} aktualisiert, {3} unverändert → {4}') -f $name, $r.Added, $r.Updated, $r.Unchanged, $r.TargetDir } else { "${name}:" }
+    if ($r.Message) { $t += " – $($r.Message)" }
+    $t
+}
+
 function Get-Recipes($s) {
     $dirs = New-Object Collections.Generic.List[string]
     $labels = New-Object Collections.Generic.List[string]
@@ -262,10 +375,7 @@ function Get-Recipes($s) {
     $cfg = Read-AutoPkgConfig $s
 
     # Overrides first (AutoPkg looks there first)
-    $ovDirs = @()
-    if ($cfg.PSObject.Properties['RECIPE_OVERRIDE_DIRS'] -and $cfg.RECIPE_OVERRIDE_DIRS) { $ovDirs = @($cfg.RECIPE_OVERRIDE_DIRS) }
-    else { $ovDirs = @((Join-Path $env:APPDATA 'AutoPkg\RecipeOverrides')) }
-    foreach ($d in $ovDirs) { $dirs.Add((ConvertTo-HostPath $s $d)); $labels.Add('(Overrides)'); $ovr.Add($true) }
+    foreach ($d in (Get-OverrideDirs $s $cfg)) { $dirs.Add($d); $labels.Add('(Overrides)'); $ovr.Add($true) }
 
     foreach ($r in (Get-InstalledRepos $s)) {
         $label = if ($r.Url) { (Get-RepoKey $r.Url) } else { Split-Path $r.HostPath -Leaf }
@@ -495,7 +605,7 @@ function Open-RunLock {
 
 function Get-ReportPath { Join-Path $DataDir 'report.plist' }
 
-function Invoke-WizardRun([string[]]$Recipes, [switch]$NoRepoUpdate, [switch]$NoNotify) {
+function Invoke-WizardRun([string[]]$Recipes, [string]$Job, [switch]$NoRepoUpdate, [switch]$NoNotify) {
     $s = Read-Settings
     Initialize-Language $s
     $lock = Open-RunLock
@@ -505,9 +615,17 @@ function Invoke-WizardRun([string[]]$Recipes, [switch]$NoRepoUpdate, [switch]$No
     $exit = 0
     try {
         [AutoPkgWinWizard.RunLog]::Line(((T '=== {0} - Lauf gestartet {1} ===') -f $AppTitle, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
-        $items = if ($Recipes) { $Recipes } else { Get-RecipeList }
+        if ($Job -and -not $Recipes) {
+            if (-not (Test-JobList $Job)) {
+                [AutoPkgWinWizard.RunLog]::Line(((T 'Job-Liste »{0}« gibt es nicht ({1}).') -f $Job, (Get-JobPath $Job)))
+                $exit = 1
+                return 1
+            }
+            [AutoPkgWinWizard.RunLog]::Line(((T 'Job-Liste: {0}') -f $Job))
+        }
+        $items = if ($Recipes) { $Recipes } else { Get-RecipeList $Job }
         if (-not $items) {
-            [AutoPkgWinWizard.RunLog]::Line((T 'Die Run-Liste ist leer - im Tab "Rezepte" Rezepte anhaken.'))
+            [AutoPkgWinWizard.RunLog]::Line($(if ($Job) { (T 'Die Job-Liste »{0}« ist leer.') -f $Job } else { T 'Die Run-Liste ist leer - im Tab "Rezepte" Rezepte anhaken.' }))
             return 0
         }
 
@@ -540,7 +658,7 @@ function Invoke-WizardRun([string[]]$Recipes, [switch]$NoRepoUpdate, [switch]$No
         }
 
         $last = [ordered]@{
-            Time = (Get-Date).ToString('s'); ExitCode = $exit; Recipes = $items.Count; NewItems = $sum.NewItems
+            Time = (Get-Date).ToString('s'); ExitCode = $exit; Job = $Job; Recipes = $items.Count; NewItems = $sum.NewItems
             Failures = $sum.Failures.Count; Summary = (Format-SummaryText $sum); Log = $logFile
         }
         [IO.File]::WriteAllText($LastRunPath, ($last | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
@@ -572,7 +690,18 @@ function Get-ScheduleInfo {
     $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if (-not $t) { return $null }
     $i = $t | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
-    [pscustomobject]@{ State = [string]$t.State; LastRun = $i.LastRunTime; LastResult = $i.LastTaskResult; NextRun = $i.NextRunTime }
+    $job = ''
+    foreach ($a in @($t.Actions)) { if ("$($a.Arguments)" -match '-Job "([^"]+)"') { $job = $Matches[1] } }
+    [pscustomobject]@{ State = [string]$t.State; LastRun = $i.LastRunTime; LastResult = $i.LastTaskResult; NextRun = $i.NextRunTime; Job = $job }
+}
+
+function Get-WizardTaskArguments($s, [string]$scriptPath) {
+    $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$scriptPath`" -Run"
+    if ($s.ScheduleJob) {
+        [void](Get-JobPath $s.ScheduleJob)   # validates the name (no quotes etc.)
+        $arg += " -Job `"$($s.ScheduleJob)`""
+    }
+    $arg
 }
 
 function Register-WizardTask($s, [string]$scriptPath) {
@@ -585,12 +714,13 @@ function Register-WizardTask($s, [string]$scriptPath) {
         }
         default  { $trigger = New-ScheduledTaskTrigger -Daily -At $time }
     }
-    $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$scriptPath`" -Run"
+    $arg = Get-WizardTaskArguments $s $scriptPath
+    $list = if ($s.ScheduleJob) { (T 'Job-Liste »{0}«') -f $s.ScheduleJob } else { T 'Run-Liste' }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg -WorkingDirectory (Split-Path $scriptPath)
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 8) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
-        -Description ((T 'AutoPkg Win Wizard: führt die AutoPkg-Run-Liste aus ({0})') -f $scriptPath) -Force | Out-Null
+        -Description ((T 'AutoPkg Win Wizard: führt die {0} aus ({1})') -f $list, $scriptPath) -Force | Out-Null
 }
 
 function Unregister-WizardTask {
@@ -652,7 +782,15 @@ $PreReqScriptUrl  = 'https://raw.githubusercontent.com/NickETH/autopkg-win-scrip
 $PreReqScriptPage = 'https://github.com/NickETH/autopkg-win-scripts/blob/main/AutoPkg-PreReq-Installer.ps1'
 $SetupWorkDir     = Join-Path $DataDir 'setup'
 $BmsScriptPath    = Join-Path $AppRoot 'setup\Initialize-AutoPkgBMS.ps1'
+$ShareCredScriptPath = Join-Path $AppRoot 'setup\Set-ShareCredential.ps1'
+$ReqScriptPath    = Join-Path $AppRoot 'setup\Install-ProcessorRequirements.ps1'
 $ToolsDir         = 'C:\Tools'
+
+# Python packages of the processors in autopkg/NickETH-recipes
+$ReqFileName      = 'requirements-processors.txt'
+$ReqFileUrl       = 'https://raw.githubusercontent.com/autopkg/NickETH-recipes/master/requirements-processors.txt'
+$ReqFilePage      = 'https://github.com/autopkg/NickETH-recipes/blob/master/requirements-processors.txt'
+$ReqRepoKey       = 'autopkg/nicketh-recipes'
 
 # Keys in config.json written by Initialize-AutoPkgBMS.ps1 -> parameter name of the script
 $BmsKeys = [ordered]@{
@@ -728,10 +866,276 @@ function Get-SetupStatus($s) {
     $ap = $s.AutoPkgScript -and (Test-Path $s.AutoPkgScript)
     $items.Add((New-SetupItem 'AutoPkg' ([bool]$ap) $(if ($ap) { $s.AutoPkgScript } elseif ($s.AutoPkgScript) { "$missing ($($s.AutoPkgScript))" } else { $missing })))
 
+    # Python packages of the NickETH processors (optional: only needed for those recipes)
+    $req = Find-ProcessorRequirements $s
+    $reqName = T 'Python-Pakete (NickETH-Processors)'
+    if (-not $req) {
+        $items.Add((New-SetupItem $reqName $false ((T '{0} nicht gefunden (optional)') -f $ReqFileName) -Optional))
+    } else {
+        $need = @(Get-RequirementNames $req)
+        $have = Get-PythonPackages $s
+        if ($null -eq $have) {
+            $items.Add((New-SetupItem $reqName $false (T 'konnte nicht geprüft werden (optional)') -Optional))
+        } else {
+            $miss = @($need | Where-Object { -not $have.Contains($_) })
+            $detail = if ($miss) { (T 'fehlt: {0}') -f ($miss -join ', ') } else { (T '{0} Pakete installiert') -f $need.Count }
+            $items.Add((New-SetupItem $reqName (-not $miss) $detail -Optional))
+        }
+    }
+    $pw = Find-PlaywrightChromium
+    $items.Add((New-SetupItem 'Playwright Chromium' ([bool]$pw) $(if ($pw) { $pw } else { T 'nicht installiert (optional)' }) -Optional))
+
     $m = Get-Module -ListAvailable -Name bConnect -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
     $items.Add((New-SetupItem (T 'bConnect-Modul (nur für BMS)') ([bool]$m) $(if ($m) { "$($m.Version) – $($m.ModuleBase)" } else { T 'nicht installiert (optional)' }) -Optional))
 
+    $al = Get-AutologonStatus
+    $items.Add((New-SetupItem (T 'Autologon (Sysinternals)') $al.Enabled $(if ($al.Enabled) { (T 'aktiv für {0}') -f $al.User } else { T 'nicht aktiv (optional)' }) -Optional))
+
+    $bmsPath = (Get-BmsSettings $s)['BMS_IMPORT_PATH_TST']
+    $server = Get-UncServer $bmsPath
+    if ($server) {
+        $u = Get-ShareCredential $server
+        $items.Add((New-SetupItem ((T 'Anmeldeinformation \\{0}') -f $server) ($null -ne $u) $(if ($null -ne $u) { (T 'Benutzer {0}') -f $u } else { T 'nicht hinterlegt (optional)' }) -Optional))
+    }
+
     $items.ToArray()
+}
+
+# ---- Python packages for the processors (requirements-processors.txt)
+
+# Local copy: checkout of the NickETH-recipes repo, otherwise the last download
+function Find-ProcessorRequirements($s) {
+    foreach ($r in @(try { Get-InstalledRepos $s } catch { })) {
+        if ((Get-RepoKey $r.Url) -eq $ReqRepoKey -or (Split-Path $r.HostPath -Leaf) -like '*NickETH-recipes') {
+            $p = Join-Path $r.HostPath $ReqFileName
+            if (Test-Path -LiteralPath $p) { return $p }
+        }
+    }
+    $p = Join-Path $SetupWorkDir "python\$ReqFileName"
+    if (Test-Path -LiteralPath $p) { return $p }
+    $null
+}
+
+function ConvertTo-PackageKey([string]$name) { ($name.Trim().ToLowerInvariant() -replace '[-_.]+', '-') }
+
+# Package names from a requirements file (without versions, options and comments)
+function Get-RequirementNames([string]$path) {
+    foreach ($l in [IO.File]::ReadAllLines($path)) {
+        $l = ($l -replace '(^|\s)#.*$', '').Trim()
+        if (-not $l -or $l.StartsWith('-')) { continue }
+        if ($l -match '^([A-Za-z0-9][A-Za-z0-9._-]*)') { ConvertTo-PackageKey $Matches[1] }
+    }
+}
+
+# Installed distributions of the configured Python (HashSet of package keys), $null if that fails
+function Get-PythonPackages($s) {
+    $code = "import importlib.metadata as m;[print(d.metadata['Name']) for d in m.distributions() if d.metadata['Name']]"
+    $r = Invoke-Capture $s.PythonExe @('-c', $code) 30000
+    if ($r.ExitCode -ne 0) { return $null }
+    $set = New-Object 'Collections.Generic.HashSet[string]'
+    foreach ($l in @($r.Lines)) {
+        $l = "$l".Trim()
+        if (-not $l) { continue }
+        if ($l -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { return $null }   # not the expected output
+        [void]$set.Add((ConvertTo-PackageKey $l))
+    }
+    , $set
+}
+
+function Find-PlaywrightChromium {
+    $root = if ($env:PLAYWRIGHT_BROWSERS_PATH -and $env:PLAYWRIGHT_BROWSERS_PATH -ne '0') { $env:PLAYWRIGHT_BROWSERS_PATH } else { Join-Path $env:LOCALAPPDATA 'ms-playwright' }
+    $d = Get-ChildItem -LiteralPath $root -Directory -Filter 'chromium-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    if ($d) { $d.FullName } else { $null }
+}
+
+# The two commands from the NickETH-recipes README (shown in the Setup tab)
+function Get-ProcessorRequirementCommands($s, [string]$reqFile) {
+    if (-not $reqFile) { $reqFile = $ReqFileName }
+    @(
+        [AutoPkgWinWizard.CommandLine]::Join([string[]]@($s.PythonExe, '-m', 'pip', 'install', '--prefer-binary', '-r', $reqFile)),
+        [AutoPkgWinWizard.CommandLine]::Join([string[]]@($s.PythonExe, '-m', 'playwright', 'install', '--no-shell', 'chromium'))
+    )
+}
+
+function Get-ProcessorRequirementParams($s, [string]$reqFile, [switch]$SkipPip, [switch]$SkipPlaywright) {
+    $p = [ordered]@{
+        PythonExe       = $s.PythonExe
+        RequirementsUrl = $ReqFileUrl
+        DownloadDir     = (Join-Path $SetupWorkDir 'python')
+        Lang            = $(if ($global:WizardLang -eq 'en') { 'en' } else { 'de' })
+    }
+    if ($reqFile) { $p.RequirementsFile = $reqFile }
+    if ($SkipPip) { $p.SkipPip = $true }
+    if ($SkipPlaywright) { $p.SkipPlaywright = $true }
+    $p
+}
+
+# ---- Windows credential for the share in BMS_IMPORT_PATH_TST
+
+function Get-UncServer([string]$path) {
+    if ("$path".Trim() -match '^\\\\([^\\/]+)(\\|$)') { return $Matches[1] }
+    ''
+}
+
+# User name of the stored credential for the server, $null if there is none
+function Get-ShareCredential([string]$server) {
+    if (-not $server) { return $null }
+    [AutoPkgWinWizard.CredentialStore]::GetUserName($server)
+}
+
+function Remove-ShareCredential([string]$server) { [AutoPkgWinWizard.CredentialStore]::Delete($server) }
+
+function Get-ShareCredentialParams([string]$uncPath, [string]$userName) {
+    $server = Get-UncServer $uncPath
+    if (-not $server) { throw ((T 'Kein UNC-Pfad (\\server\freigabe\…): {0}') -f $uncPath) }
+    if (-not "$userName".Trim()) { throw (T 'Bitte einen Benutzer für den Share-Zugriff angeben.') }
+    [ordered]@{
+        Server   = $server
+        UserName = $userName.Trim()
+        TestPath = $uncPath.Trim()
+        Lang     = $(if ($global:WizardLang -eq 'en') { 'en' } else { 'de' })
+    }
+}
+
+# ---- GitLab repository with an API token
+
+# https://gitlab.example.com/group/sub/repo(.git)(/-/tree/...) -> host, project path, clone URL
+function ConvertTo-GitLabRepo([string]$url) {
+    $u = "$url".Trim()
+    if ($u -notmatch '^https://([^/\s@]+)/(.+)$') { throw ((T 'Bitte die HTTPS-Adresse des GitLab-Projekts angeben, z. B. https://gitlab.example.com/gruppe/autopkg-recipes: {0}') -f $url) }
+    $gitHost = $Matches[1]
+    $path = ($Matches[2] -replace '/-/.*$', '' -replace '/+$', '' -replace '\.git$', '')
+    if ($path -notmatch '^[^/]+(/[^/]+)+$') { throw ((T 'Im Pfad fehlt Gruppe/Projekt: {0}') -f $url) }
+    [pscustomobject]@{
+        Host     = $gitHost
+        Path     = $path
+        CloneUrl = "https://$gitHost/$path.git"
+        WebUrl   = "https://$gitHost/$path"
+        ApiUrl   = "https://$gitHost/api/v4/projects/$([uri]::EscapeDataString($path))"
+    }
+}
+
+function Find-GitExe {
+    $g = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($g) { return $g.Source }
+    Find-FirstPath @("$env:ProgramFiles\Git\cmd\git.exe")
+}
+
+# Checks the token against the GitLab API (needs scope read_api; read_repository alone is enough for cloning)
+function Test-GitLabToken($repo, [string]$token) {
+    try {
+        $p = Invoke-RestMethod -Uri $repo.ApiUrl -Headers @{ 'PRIVATE-TOKEN' = $token } -UseBasicParsing -TimeoutSec 30 -UserAgent $UserAgent
+        [pscustomobject]@{ Ok = $true; Message = ((T 'Token gültig: {0} (Standard-Branch {1})') -f $p.name_with_namespace, $p.default_branch) }
+    } catch {
+        $err = $_.Exception
+        $code = 0
+        try { $code = [int]$err.Response.StatusCode } catch { }
+        $text = $err.Message
+        if ($err.InnerException -and $err.InnerException.Message) { $text = $err.InnerException.Message }
+        $msg = switch ($code) {
+            401 { T 'Token ungültig oder abgelaufen (401).' }
+            403 { T 'Kein API-Zugriff (403) – hat das Token den Scope read_api? Für das Klonen genügt read_repository, dann diese Prüfung überspringen.' }
+            404 { T 'Projekt nicht gefunden oder kein Zugriff (404) – Pfad und Rolle des Tokens (mind. Reporter) prüfen.' }
+            default { (T 'GitLab nicht erreichbar: {0}') -f $text }
+        }
+        [pscustomobject]@{ Ok = $false; Message = $msg }
+    }
+}
+
+function Get-GitCredentialHelper {
+    $git = Find-GitExe
+    if (-not $git) { return $null }
+    $r = Invoke-Capture $git @('config', '--get-all', 'credential.helper') 15000
+    @($r.Lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ', '
+}
+
+# git credential approve|reject - the token goes through stdin, never onto a command line
+function Invoke-GitCredential([ValidateSet('approve', 'reject')][string]$verb, $repo, [string]$user, [string]$token, [switch]$PerRepo) {
+    $git = Find-GitExe
+    if (-not $git) { throw (T 'Git nicht gefunden.') }
+    $psi = New-Object Diagnostics.ProcessStartInfo $git, "credential $verb"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+    $psi.EnvironmentVariables['GCM_INTERACTIVE'] = 'never'
+    $p = [Diagnostics.Process]::Start($psi)
+    $lines = @('protocol=https', "host=$($repo.Host)")
+    if ($PerRepo) { $lines += "path=$($repo.Path).git" }
+    if ($user) { $lines += "username=$user" }
+    if ($token) { $lines += "password=$token" }
+    $p.StandardInput.Write((($lines -join "`n") + "`n`n"))
+    $p.StandardInput.Close()
+    $err = $p.StandardError.ReadToEnd()
+    if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch { }; throw (T 'git credential antwortet nicht.') }
+    if ($p.ExitCode) { throw ((T 'git credential {0} fehlgeschlagen: {1}') -f $verb, $err.Trim()) }
+}
+
+# Per-repo credentials need credential.<url>.useHttpPath (git config --global)
+function Set-GitUseHttpPath($repo) {
+    $git = Find-GitExe
+    $r = Invoke-Capture $git @('config', '--global', "credential.https://$($repo.Host)/$($repo.Path).git.useHttpPath", 'true') 15000
+    if ($r.ExitCode) { throw ((T 'git config fehlgeschlagen: {0}') -f ($r.Lines -join ' ')) }
+}
+
+# Stored git credentials for the host (Git Credential Manager keeps them in the Windows Credential Manager)
+function Get-GitLabCredentials([string]$gitHost) {
+    if (-not $gitHost) { return @() }
+    @([AutoPkgWinWizard.CredentialStore]::Find("git:https://$gitHost*") | ForEach-Object {
+        $t, $u = $_ -split '\|', 2
+        [pscustomobject]@{ Target = $t; User = $u }
+    })
+}
+
+# ---- Sysinternals Autologon
+
+$AutologonUrl  = 'https://download.sysinternals.com/files/AutoLogon.zip'
+$AutologonPage = 'https://learn.microsoft.com/en-us/sysinternals/downloads/autologon'
+
+function Get-AutologonExeName {
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    switch ($arch) { 'ARM64' { 'Autologon64a.exe' } 'AMD64' { 'Autologon64.exe' } default { 'Autologon.exe' } }
+}
+
+# State of the automatic logon (Winlogon); the password itself is stored by Autologon as an LSA secret
+function Get-AutologonStatus {
+    $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    $v = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    $on = $v -and "$($v.AutoAdminLogon)" -eq '1'
+    $user = if ($v -and $v.DefaultUserName) { if ($v.DefaultDomainName) { "$($v.DefaultDomainName)\$($v.DefaultUserName)" } else { "$($v.DefaultUserName)" } } else { '' }
+    [pscustomobject]@{ Enabled = [bool]$on; User = $user }
+}
+
+function Test-MicrosoftSignature([string]$path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $path
+    $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation'
+}
+
+# Downloads Autologon (once) into the setup folder and checks the Microsoft signature
+function Save-Autologon([switch]$Force) {
+    $dir = Join-Path $SetupWorkDir 'autologon'
+    $exe = Join-Path $dir (Get-AutologonExeName)
+    if (-not $Force -and (Test-Path -LiteralPath $exe) -and (Test-MicrosoftSignature $exe)) { return $exe }
+    New-Item -ItemType Directory -Force $SetupWorkDir | Out-Null
+    $zip = Join-Path $SetupWorkDir 'AutoLogon.zip'
+    Invoke-WebRequest -Uri $AutologonUrl -OutFile $zip -UseBasicParsing -UserAgent $UserAgent -TimeoutSec 120
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $exe)) { throw ((T 'Nicht gefunden:') + " $exe") }
+    if (-not (Test-MicrosoftSignature $exe)) {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        throw (T 'Die Signatur von Autologon ist nicht gültig (nicht von Microsoft signiert) – Datei gelöscht.')
+    }
+    $exe
+}
+
+# Test-Path on a share can hang for a long time when the server is not reachable
+function Test-ShareAccess([string]$path, [int]$timeoutSec = 15) {
+    $job = Start-Job -ScriptBlock { param($p) Test-Path -LiteralPath $p } -ArgumentList $path
+    try {
+        if (Wait-Job $job -Timeout $timeoutSec) { return [bool](Receive-Job $job) }
+        $null
+    } finally { Remove-Job $job -Force -ErrorAction SilentlyContinue }
 }
 
 # BMS values from config.json (missing ones with the defaults of the BMS script)
@@ -783,9 +1187,51 @@ function Save-PreReqScript {
     $path
 }
 
+# Programs installed by the PreReq installer change PATH in the registry, but a running
+# process keeps its old copy: read PATH again and take over new variables (e.g. WIX).
+function Update-EnvironmentPath {
+    $parts = New-Object Collections.Generic.List[string]
+    foreach ($scope in 'Machine', 'User') {
+        foreach ($p in ("$([Environment]::GetEnvironmentVariable('Path', $scope))" -split ';')) {
+            if ($p -and -not ($parts | Where-Object { $_.TrimEnd('\') -eq $p.TrimEnd('\') })) { $parts.Add($p) }
+        }
+    }
+    # keep entries that only this process has (e.g. added by the caller)
+    foreach ($p in ("$env:Path" -split ';')) {
+        if ($p -and -not ($parts | Where-Object { $_.TrimEnd('\') -eq $p.TrimEnd('\') })) { $parts.Add($p) }
+    }
+    $oldParts = @("$env:Path" -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    $added = @($parts | Where-Object { $oldParts -notcontains $_.TrimEnd('\') })
+    $env:Path = $parts -join ';'
+    foreach ($scope in 'Machine', 'User') {
+        $vars = [Environment]::GetEnvironmentVariables($scope)
+        foreach ($k in $vars.Keys) {
+            if ($k -in 'Path', 'PSModulePath') { continue }
+            if ($null -eq [Environment]::GetEnvironmentVariable($k, 'Process')) { [Environment]::SetEnvironmentVariable($k, [string]$vars[$k], 'Process') }
+        }
+    }
+    $added.Count -gt 0   # $true = PATH has new entries
+}
+
+# AutoPkg Shell: PowerShell window "AutoPkg Shell" with turquoise text and an "autopkg" command
+$ShellScriptPath = Join-Path $AppRoot 'AutoPkgShell.ps1'
+
+function Get-AutoPkgShellArguments($s) {
+    $a = @('-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', $ShellScriptPath, '-DataDir', $DataDir)
+    if ($s.PythonExe) { $a += @('-PythonExe', [string]$s.PythonExe) }
+    if ($s.AutoPkgScript) { $a += @('-AutoPkgScript', [string]$s.AutoPkgScript) }
+    [string[]]$a
+}
+
+function Start-AutoPkgShell($s) {
+    $wd = if ($s.AutoPkgScript -and (Test-Path -LiteralPath $s.AutoPkgScript)) { Split-Path $s.AutoPkgScript } else { $env:USERPROFILE }
+    Start-Process powershell.exe -ArgumentList ([AutoPkgWinWizard.CommandLine]::Join([string[]]@(Get-AutoPkgShellArguments $s))) -WorkingDirectory $wd
+}
+
 # Starts a script in its own visible PowerShell window (for input such as a password or UAC).
 # The window stays open at the end so the result can be read.
-function Start-ConsoleScript([string]$scriptPath, $params, [string]$title, [string]$workDir) {
+# -PassThru: returns the process (to notice when the window was closed) instead of the wrapper path.
+function Start-ConsoleScript([string]$scriptPath, $params, [string]$title, [string]$workDir, [switch]$PassThru) {
     if (-not (Test-Path $scriptPath)) { throw ((T 'Nicht gefunden:') + " $scriptPath") }
     New-Item -ItemType Directory -Force $SetupWorkDir | Out-Null
     if (-not $workDir) { $workDir = Split-Path $scriptPath }
@@ -812,6 +1258,7 @@ Read-Host $(& $q (T 'Enter drücken, um das Fenster zu schliessen')) | Out-Null
 Remove-Item -LiteralPath `$PSCommandPath -Force -ErrorAction SilentlyContinue
 "@
     [IO.File]::WriteAllText($wrapper, $code, (New-Object Text.UTF8Encoding $true))
-    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$wrapper`"") -WorkingDirectory $workDir
+    $p = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$wrapper`"") -WorkingDirectory $workDir -PassThru
+    if ($PassThru) { return $p }
     $wrapper
 }

@@ -117,6 +117,8 @@
                   <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
                     <Button Name="btnSaveAutoPkg" Content="Speichern"/>
                     <Button Name="btnCheck" Content="Installation prüfen"/>
+                    <Button Name="btnAutoPkgShell" Content="AutoPkg Shell" Foreground="DarkCyan" FontWeight="SemiBold"
+                            ToolTip="PowerShell-Fenster »AutoPkg Shell« mit türkiser Schrift im AutoPkg-Ordner; der Befehl »autopkg« ruft autopkg.py auf."/>
                     <Button Name="btnLinkAutoPkg" Content="AutoPkg for Windows (GitHub)"/>
                     <Button Name="btnLinkPrereq" Content="PreReq-Installer"/>
                   </StackPanel>
@@ -155,9 +157,22 @@
 
         <!-- ============================================================ Setup -->
         <TabItem Header="Setup" Name="tabSetup">
-          <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="8">
-              <GroupBox Header="1. Voraussetzungen und AutoPkg installieren (PreReq-Installer)">
+          <DockPanel>
+            <!-- Jump bar: stays visible, scrolls to the sections of the long page -->
+            <Border DockPanel.Dock="Top" BorderBrush="#DDD" BorderThickness="0,0,0,1" Background="#F4F7FB" Padding="6,3">
+              <WrapPanel>
+                <TextBlock Text="Springen zu:" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                <Button Name="btnJumpPrereq" Content="1. Voraussetzungen"/>
+                <Button Name="btnJumpStatus" Content="Status"/>
+                <Button Name="btnJumpPython" Content="2. Python-Pakete / Playwright"/>
+                <Button Name="btnJumpBms" Content="3. BMS anbinden ↓" FontWeight="Bold"/>
+                <Button Name="btnJumpGitLab" Content="4. GitLab-Repo"/>
+                <Button Name="btnJumpAutologon" Content="5. Autologon"/>
+              </WrapPanel>
+            </Border>
+          <ScrollViewer Name="svSetup" VerticalScrollBarVisibility="Auto">
+            <StackPanel Name="pnlSetup" Margin="8">
+              <GroupBox Name="grpSetupPrereq" Header="1. Voraussetzungen und AutoPkg installieren (PreReq-Installer)">
                 <StackPanel>
                   <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
                              Text="Lädt das Skript AutoPkg-PreReq-Installer.ps1 von GitHub und startet es in einem eigenen Fenster. Es installiert Python 3.14, Visual Studio Build Tools, Windows SDK (MSI Tools), 7-Zip, Git, NAnt, .NET 3.5, WiX Toolset 3, MSITools (C:\Tools\MSITools), ResourceHacker und zum Schluss AutoPkg for Windows. Benötigt Administratorrechte (UAC), Internet und dauert je nach Verbindung 15–45 Minuten. Nur für AutoPkg 3.x."/>
@@ -169,7 +184,7 @@
                 </StackPanel>
               </GroupBox>
 
-              <GroupBox Header="Status der Komponenten">
+              <GroupBox Name="grpSetupStatus" Header="Status der Komponenten">
                 <DockPanel>
                   <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
                     <Button Name="btnSetupRefresh" Content="Neu prüfen"/>
@@ -185,7 +200,37 @@
                 </DockPanel>
               </GroupBox>
 
-              <GroupBox Header="2. Optional: baramundi Management Server (BMS) anbinden">
+              <GroupBox Name="grpSetupPython" Header="2. Python-Pakete für die NickETH-Processors und Playwright">
+                <StackPanel>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Die Processors in autopkg/NickETH-recipes (MSI, MS Store, Rendered*-Downloader, SignToolSign …) brauchen zusätzliche Python-Pakete aus requirements-processors.txt. Playwright braucht danach noch einen Chromium-Browser. Beides läuft in einem eigenen Fenster mit dem oben eingestellten Python."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="230"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="requirements-processors.txt:" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Name="txtReqSource" TextWrapping="Wrap" VerticalAlignment="Center" Margin="2,4"/>
+                    <TextBlock Grid.Row="1" Text="Befehle:" VerticalAlignment="Top" Margin="2,6,2,2"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Name="txtReqCommands" IsReadOnly="True" FontFamily="Consolas" TextWrapping="NoWrap"
+                             HorizontalScrollBarVisibility="Auto" Background="#F7F7F7"/>
+                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
+                      <CheckBox Name="chkReqPip" Content="Python-Pakete installieren (pip)" IsChecked="True"/>
+                      <CheckBox Name="chkReqPlaywright" Content="Playwright initialisieren (Chromium)" IsChecked="True" Margin="16,4,2,4"/>
+                    </StackPanel>
+                    <WrapPanel Grid.Row="3" Grid.Column="1" Margin="0,6,0,0">
+                      <Button Name="btnReqRun" Content="Installieren" FontWeight="Bold"/>
+                      <Button Name="btnReqView" Content="Datei ansehen"/>
+                      <Button Name="btnReqCopy" Content="Befehle kopieren"/>
+                    </WrapPanel>
+                  </Grid>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Name="grpSetupBms" Header="3. Optional: baramundi Management Server (BMS) anbinden">
                 <StackPanel>
                   <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
                              Text="Für Rezepte mit dem BMSImporter. Installiert das bConnect-Modul (UAC), schreibt die BMS-Werte in die config.json und legt das bConnect-Kennwort in der Windows-Anmeldeinformationsverwaltung ab. Das Kennwort wird im Konsolenfenster abgefragt, AutoPkg Win Wizard sieht es nicht."/>
@@ -226,10 +271,97 @@
                       <Button Name="btnBmsScript" Content="Skript öffnen"/>
                     </WrapPanel>
                   </Grid>
+
+                  <!-- Windows credential for the import share (BMS_IMPORT_PATH_TST) -->
+                  <TextBlock Text="Zugriff auf den Importpfad (Windows-Anmeldeinformation)" FontWeight="Bold" Margin="2,14,2,2"/>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Wird der Importpfad mit einem anderen Konto beschrieben als dem angemeldeten, wird dafür eine Windows-Anmeldeinformation für den Server in der Anmeldeinformationsverwaltung hinterlegt (cmdkey). Das Kennwort wird im Konsolenfenster abgefragt. AutoPkg (auch die geplante Aufgabe unter diesem Konto) verwendet sie automatisch."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="230"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Server (aus dem Importpfad):" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Name="txtShareServer" VerticalAlignment="Center" Margin="2,4"/>
+                    <TextBlock Grid.Row="1" Text="Benutzer für den Share-Zugriff:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Name="txtShareUser" ToolTip="DOMAIN\benutzer"/>
+                    <TextBlock Grid.Row="2" Text="Status:" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="2" Grid.Column="1" Name="txtShareCredState" VerticalAlignment="Center" Margin="2,4"/>
+                    <WrapPanel Grid.Row="3" Grid.Column="1" Margin="0,6,0,0">
+                      <Button Name="btnShareCredSave" Content="Anmeldeinformation hinterlegen …" FontWeight="Bold"/>
+                      <Button Name="btnShareCredRemove" Content="Entfernen"/>
+                      <Button Name="btnShareTest" Content="Zugriff testen"/>
+                      <Button Name="btnShareCredManager" Content="Anmeldeinformationsverwaltung öffnen"/>
+                    </WrapPanel>
+                  </Grid>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Name="grpSetupGitLab" Header="4. Optional: GitLab-Repository mit API-Token einbinden">
+                <StackPanel>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Für eigene Rezepte in einem privaten GitLab-Projekt. Das Token wird über »git credential« im Git Credential Manager (Windows-Anmeldeinformationsverwaltung) gespeichert, nicht in der config.json oder der Repo-Adresse. Danach wird das Repo mit »autopkg repo-add« hinzugefügt; »repo-update« verwendet das Token automatisch. Token-Scope: read_repository (zum Prüfen zusätzlich read_api), Rolle mind. Reporter."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="230"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Projekt-URL:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" Name="txtGitLabUrl" ToolTip="z. B. https://gitlab.example.com/gruppe/autopkg-recipes"/>
+                    <TextBlock Grid.Row="1" Text="Benutzername:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Name="txtGitLabUser" Width="200" HorizontalAlignment="Left"
+                             ToolTip="Bei Personal/Project/Group Access Tokens beliebig, z. B. oauth2"/>
+                    <TextBlock Grid.Row="2" Text="API-Token:" VerticalAlignment="Center"/>
+                    <PasswordBox Grid.Row="2" Grid.Column="1" Name="pwdGitLabToken" Margin="2" Padding="2"
+                                 ToolTip="Wird nur an git credential und an die GitLab-API dieses Servers übergeben, nicht gespeichert."/>
+                    <CheckBox Grid.Row="3" Grid.Column="1" Name="chkGitLabPerRepo"
+                              Content="Token nur für dieses Projekt verwenden (für Project Access Tokens; setzt credential.useHttpPath)"/>
+                    <TextBlock Grid.Row="4" Text="Gespeichert für den Server:" VerticalAlignment="Top" Margin="2,4"/>
+                    <TextBlock Grid.Row="4" Grid.Column="1" Name="txtGitLabState" TextWrapping="Wrap" Margin="2,4"/>
+                    <WrapPanel Grid.Row="5" Grid.Column="1" Margin="0,6,0,0">
+                      <Button Name="btnGitLabTest" Content="Token prüfen"/>
+                      <Button Name="btnGitLabAdd" Content="Token speichern und Repo hinzufügen" FontWeight="Bold"/>
+                      <Button Name="btnGitLabRemove" Content="Token entfernen"/>
+                      <Button Name="btnGitLabOpen" Content="Projekt öffnen"/>
+                    </WrapPanel>
+                  </Grid>
+                </StackPanel>
+              </GroupBox>
+
+              <GroupBox Name="grpSetupAutologon" Header="5. Optional: Automatische Anmeldung (Sysinternals Autologon)">
+                <StackPanel>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6"
+                             Text="Die geplante Aufgabe läuft nur, solange das Konto angemeldet ist. Auf einem eigenen Paketier-Rechner (VM) meldet Sysinternals Autologon das Konto nach jedem Neustart automatisch an. Benutzer, Domäne und Kennwort werden im Autologon-Fenster eingegeben (dort auch »Disable«); das Kennwort speichert Autologon verschlüsselt als LSA-Geheimnis. Autologon wird von Microsoft heruntergeladen, die Signatur geprüft und mit Administratorrechten (UAC) gestartet."/>
+                  <TextBlock TextWrapping="Wrap" Margin="2,0,2,6" Foreground="Firebrick"
+                             Text="Nur auf Rechnern verwenden, die physisch und im Netz geschützt sind: Nach einem Neustart ist der Rechner ohne Kennwort angemeldet. Bildschirm danach sperren lassen (z. B. per Richtlinie)."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="230"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Status:" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Name="txtAutologonState" VerticalAlignment="Center" Margin="2,4"/>
+                    <WrapPanel Grid.Row="1" Grid.Column="1" Margin="0,6,0,0">
+                      <Button Name="btnAutologonRun" Content="Autologon herunterladen und öffnen …" FontWeight="Bold"/>
+                      <Button Name="btnAutologonRefresh" Content="Status prüfen"/>
+                      <Button Name="btnAutologonPage" Content="Autologon bei Microsoft"/>
+                    </WrapPanel>
+                  </Grid>
                 </StackPanel>
               </GroupBox>
             </StackPanel>
           </ScrollViewer>
+          </DockPanel>
         </TabItem>
 
         <!-- ============================================================ Repos -->
@@ -284,6 +416,8 @@
               <WrapPanel>
                 <Button Name="btnRecipesReload" Content="Neu einlesen"/>
                 <Button Name="btnMakeOverride" Content="Override erstellen"/>
+                <Button Name="btnSyncOverride" Content="Override-Ordner aktualisieren"
+                        ToolTip="Kopiert neue/geänderte Zusatzdateien aus dem Ordner des Eltern-Rezepts in den Ordner der markierten Overrides."/>
                 <Button Name="btnRunSelected" Content="Markierte ausführen"/>
                 <Button Name="btnRecipeInfo" Content="Info"/>
                 <Button Name="btnOpenRecipe" Content="Öffnen"/>
@@ -293,6 +427,18 @@
                 <Button Name="btnVerifyTrust" Content="Trust prüfen"/>
               </WrapPanel>
             </DockPanel>
+            <!-- Job lists: which list the "Run" column edits -->
+            <Border DockPanel.Dock="Bottom" Margin="0,4,0,0" Padding="4,2" Background="#F4F7FB" BorderBrush="#DDD" BorderThickness="1">
+              <WrapPanel>
+                <TextBlock Text="Spalte »Run« bearbeitet:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox Name="cmbJobList" Width="220" Margin="2"
+                          ToolTip="(Run-Liste) = Standardliste. Job-Listen sind weitere benannte Listen, z. B. »Browser« oder »Wöchentlich«."/>
+                <Button Name="btnJobSaveAs" Content="Auswahl als Job-Liste speichern …" FontWeight="Bold"
+                        ToolTip="Speichert die angehakten Rezepte unter einem Namen. Job-Listen lassen sich unter »Zeitplan« auswählen."/>
+                <Button Name="btnJobDelete" Content="Job-Liste löschen"/>
+                <TextBlock Name="txtJobInfo" VerticalAlignment="Center" Margin="8,0" Foreground="Gray"/>
+              </WrapPanel>
+            </Border>
             <Grid>
               <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
@@ -307,6 +453,7 @@
                     <Separator/>
                     <MenuItem Name="ctxRun" Header="Jetzt ausführen"/>
                     <MenuItem Name="ctxOverride" Header="Override erstellen"/>
+                    <MenuItem Name="ctxSyncOverride" Header="Override-Ordner aktualisieren"/>
                     <MenuItem Name="ctxInfo" Header="Info anzeigen"/>
                     <Separator/>
                     <MenuItem Name="ctxRecipeEditor" Header="Im Recipe Editor öffnen" FontWeight="Bold"/>
@@ -371,6 +518,11 @@
                     <TextBlock Text="Uhrzeit (HH:mm, bei »Alle n Stunden« Startzeit):" VerticalAlignment="Center"/>
                     <TextBox Name="txtTime" Width="60" Margin="6,0"/>
                   </StackPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,4">
+                    <TextBlock Text="Ausführen:" VerticalAlignment="Center"/>
+                    <ComboBox Name="cmbScheduleJob" Width="240" Margin="6,0"
+                              ToolTip="Welche Liste die geplante Aufgabe ausführt. Job-Listen werden im Tab »Rezepte« gespeichert."/>
+                  </StackPanel>
                   <TextBlock TextWrapping="Wrap" Foreground="Gray" Margin="0,4"
                              Text="Die Aufgabe läuft unter deinem Konto, solange du angemeldet bist (kein Kennwort gespeichert). Für Läufe ohne Anmeldung die Aufgabe danach in der Aufgabenplanung auf »Unabhängig von der Benutzeranmeldung« umstellen."/>
                   <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
@@ -392,7 +544,11 @@
                   <TextBlock Grid.Row="2" Text="Zusätzliche run-Argumente:" VerticalAlignment="Center"/>
                   <TextBox Grid.Row="2" Grid.Column="1" Name="txtExtraArgs" ToolTip="z. B. --post com.github.NickETH.recipes.SharedProcessors/… oder -k KEY=Wert"/>
                   <TextBlock Grid.Row="3" Text="Override-Format:" VerticalAlignment="Center"/>
-                  <ComboBox Grid.Row="3" Grid.Column="1" Name="cmbOverrideFormat" Width="160" HorizontalAlignment="Left" Margin="2"/>
+                  <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
+                    <ComboBox Name="cmbOverrideFormat" Width="160" Margin="2"/>
+                    <CheckBox Name="chkOverrideCopyFolder" Content="Rezept-Ordner (Zusatzdateien) in den Override-Ordner kopieren" Margin="12,4,2,4"
+                              ToolTip="Beim Erstellen eines Overrides werden die Dateien aus dem Ordner des Rezepts (z. B. Transforms, Skripte) in einen Unterordner des Override-Ordners kopiert und das Override dorthin verschoben, damit %RECIPE_DIR% stimmt."/>
+                  </StackPanel>
                   <TextBlock Grid.Row="4" Text="Protokolle behalten (Tage):" VerticalAlignment="Center"/>
                   <TextBox Grid.Row="4" Grid.Column="1" Name="txtLogDays" Width="60" HorizontalAlignment="Left"/>
                   <Button Grid.Row="5" Grid.Column="1" Name="btnSaveRunOptions" Content="Speichern" HorizontalAlignment="Left"/>

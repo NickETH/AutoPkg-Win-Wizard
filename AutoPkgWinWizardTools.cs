@@ -13,6 +13,83 @@ using System.Xml;
 
 namespace AutoPkgWinWizard
 {
+    // ------------------------------------------------------------------ Windows Credential Manager
+
+    // Windows credentials (type "domain password", as created by "cmdkey /add") - only the
+    // user name is read, the password never leaves the credential store.
+    public static class CredentialStore
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private struct CREDENTIAL
+        {
+            public int Flags;
+            public int Type;
+            public string TargetName;
+            public string Comment;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+            public int CredentialBlobSize;
+            public IntPtr CredentialBlob;
+            public int Persist;
+            public int AttributeCount;
+            public IntPtr Attributes;
+            public string TargetAlias;
+            public string UserName;
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool CredDelete(string target, int type, int flags);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern void CredFree(IntPtr buffer);
+
+        private const int DomainPassword = 2;
+
+        // User name of the credential, or null if there is none
+        public static string GetUserName(string target)
+        {
+            IntPtr p;
+            if (string.IsNullOrEmpty(target) || !CredRead(target, DomainPassword, 0, out p)) return null;
+            try
+            {
+                var c = (CREDENTIAL)System.Runtime.InteropServices.Marshal.PtrToStructure(p, typeof(CREDENTIAL));
+                return c.UserName ?? "";
+            }
+            finally { CredFree(p); }
+        }
+
+        public static bool Delete(string target)
+        {
+            return !string.IsNullOrEmpty(target) && CredDelete(target, DomainPassword, 0);
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "CredEnumerateW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool CredEnumerate(string filter, int flags, out int count, out IntPtr credentials);
+
+        // All credentials whose target matches the filter (e.g. "git:https://gitlab.example.com*"):
+        // "target|user" - again without the secret
+        public static string[] Find(string filter)
+        {
+            int count; IntPtr p;
+            var result = new List<string>();
+            if (!CredEnumerate(filter, 0, out count, out p)) return result.ToArray();
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr cp = System.Runtime.InteropServices.Marshal.ReadIntPtr(p, i * IntPtr.Size);
+                    var c = (CREDENTIAL)System.Runtime.InteropServices.Marshal.PtrToStructure(cp, typeof(CREDENTIAL));
+                    result.Add(c.TargetName + "|" + (c.UserName ?? ""));
+                }
+            }
+            finally { CredFree(p); }
+            result.Sort(StringComparer.OrdinalIgnoreCase);
+            return result.ToArray();
+        }
+    }
+
     // ------------------------------------------------------------------ command line
 
     public static class CommandLine
